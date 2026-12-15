@@ -35,4 +35,8 @@ The app lives in the models folder (its parent is the default `--models`). Model
 |---|---|
 | `studio.py` | the server: settings, renders (one at a time), the gallery, sd-cli scripts (DGL) |
 | `assets/` | the page: `index.html`, `studio.css`, `studio.js` (estimates, the editor and brush) |
-| `Open Image Studio.exe` | the launcher (a small .NET program; its source is not here) |
+| `Open Image Studio.exe`, `Launcher.cs` | the launcher and its source (C#, .NET Framework 4) |
+
+To rebuild the launcher (the .NET Framework's compiler comes with Windows):
+
+    C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe -out:"Open Image Studio.exe" Launcher.cs
