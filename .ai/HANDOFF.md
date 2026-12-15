@@ -8,7 +8,7 @@ Agent: Claude Code (Opus 5.5)
 ## Current State
 
 The studio works: Z-Image-Turbo, Ideogram 4.6 dev (8 steps by default, Fast with 2), photo editing with a brush or by prompt, and a
-gallery. It is in this private repository since 2026-12-15. Since that afternoon the owner uses only the desktop app, installed in
+gallery. It is in this repository since 2026-12-15, public since that evening (recreated with the history on the no-reply address). Since that afternoon the owner uses only the desktop app, installed in
 `Documents\Models\Local Image Studio`; the old working copy in the models folder (`Image Studio Web`) was removed at their request,
 so clone this repository to work on it (for example into `Documents\Projects`), then run `desktop\package.ps1` to update the app.
 

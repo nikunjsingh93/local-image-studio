@@ -38,7 +38,7 @@ Before making changes:
 - Test Ideogram at 512 first, then 1024. 2048 Ideogram goes through `sd-cli` and takes about 20 minutes: don't run it unless asked.
 - `a16.exe` comes from the a16 engine (github.com/nikunjsingh93/a16-llm-engine, public). A change to `a16 ideogram run`'s settings
   needs a matching change in `render_a16`; copy a new build into the app's `engines\` (or pass `-Engines` to `desktop\package.ps1`).
-- No passwords, keys, private notes, e-mail addresses or paths with the owner's user name in commits: the repository may become
+- No passwords, keys, private notes, e-mail addresses or paths with the owner's user name in commits: the repository is
   public. Commit as the GitHub no-reply address (set in this clone's git config).
 
 ## Ending a session
