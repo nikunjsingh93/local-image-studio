@@ -1,0 +1,320 @@
+'use strict';
+const byId = (id) => document.getElementById(id);
+const labels = {turbo: 'Z-Image-Turbo', ideogram: 'Ideogram 4.6 dev', 'ideogram-fast': 'Ideogram 4.6 dev · Fast'};
+const defaults = {turbo: 6, ideogram: 8, 'ideogram-fast': 2};
+// Ideogram runs in a16 up to this long edge (the fast option only there); above it in sd-cli on the GPU.
+const fastLimit = 1024;
+// Seconds on this laptop, fitted to measured renders. With m = megapixels, a step takes
+// m * linear + m * m * square, and decoding takes m * decode (with fewer tiles above 1024 px).
+// Decoding uses direct convolution, about half the time it took before (Z-Image at 1024: 66 s instead of 141).
+const speed = {
+  turbo: {linear: 18.7, square: 12.3, decode: 66, decodeLarge: 47},
+  // sd-cli on the GPU, used above 1024 px only: steps fitted to 512 and 1024 px (7.5 and 94 s); 2048 is calculated.
+  ideogram: {linear: 8.67, square: 85.3, decode: 32, decodeLarge: 22},
+};
+// Editing: the photo shown in the editor (a canvas), and whether the brush erases.
+let mode = 'create', photo = null, erasing = false, view = 'editor';
+const photoLimit = 2048;
+const sample = 'A candid 35mm wildlife photograph of a red fox at the edge of a misty pine forest. Soft sunrise light, damp fur, muted natural colors, documentary photography.';
+// This page's name for the server, which stops once no page of the studio is open.
+const page = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+let currentSettings, displayedJob, imageList = '', busy = false, posting = false;
+
+async function api(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'The studio could not complete the request.');
+  return data;
+}
+
+function showError(message = '') {
+  const error = byId('error');
+  error.hidden = !message;
+  error.textContent = message;
+}
+
+function refreshDimensions() {
+  const editing = mode === 'edit';
+  for (const option of byId('model').options) option.disabled = editing && !option.value.startsWith('ideogram');
+  if (byId('model').selectedOptions[0]?.disabled) { byId('model').value = 'ideogram'; byId('steps').value = defaults.ideogram; }
+  const fast = byId('model').value === 'ideogram-fast' || editing;
+  for (const option of byId('size').options) option.disabled = fast && Number(option.value) > fastLimit;
+  if (byId('size').selectedOptions[0]?.disabled) byId('size').value = String(fastLimit);
+  const [w, h] = editing && photo ? [photo.width, photo.height] : byId('ratio').value.split(':').map(Number);
+  const scale = Number(byId('size').value) / Math.max(w, h);
+  const round = (side) => {
+    const value = side * scale / 64;
+    const floor = Math.floor(value);
+    return (value % 1 === .5 && floor % 2 === 0 ? floor : Math.round(value)) * 64;
+  };
+  byId('dimensions').textContent = editing && !photo ? 'Choose a photo to edit' : `${round(w)} × ${round(h)} native`;
+  const model = byId('model').value;
+  const steps = byId('steps').valueAsNumber;
+  const rate = speed[model];
+  let hint = `${defaults[model]} steps recommended`;
+  const m = round(w) * round(h) / 2 ** 20;
+  if (model.startsWith('ideogram') && Number(byId('size').value) <= fastLimit && steps > 0) {
+    // a16, fitted to 512 and 1024 px: a step, and decoding the whole picture at once on the GPU. An edit has a
+    // quarter more tokens (the photo's) and reads the photo first.
+    const t = editing ? m * 1.25 : m;
+    const seconds = 12 + steps * (t * 9.93 + t * t * 0.27) + 3 + m * 16.5 + (editing ? 2 + m * 6 : 0);
+    hint += seconds < 90 ? ` · about ${Math.round(seconds / 5) * 5} s` : ` · about ${(seconds / 60).toFixed(1)} min`;
+  } else if (rate && steps > 0) {
+    const decode = Number(byId('size').value) > 1024 ? rate.decodeLarge : rate.decode;
+    const seconds = 12 + steps * (m * rate.linear + m * m * rate.square) + m * decode;
+    hint += ` · about ${Math.max(1, Math.round(seconds / 60))} min`;
+  }
+  byId('hint').textContent = hint;
+}
+
+function preview(url, settings, name) {
+  currentSettings = settings;
+  const image = byId('image');
+  image.hidden = false;
+  image.src = url;
+  image.alt = settings?.prompt || 'Locally generated image';
+  byId('empty').hidden = true;
+  const kind = settings?.edit ? ` · ${settings.edit === 'brush' ? 'Brush edit' : 'Edit'}` : '';
+  byId('caption').textContent = settings ? `${labels[settings.model]}${kind} · ${settings.width} × ${settings.height} · Seed ${settings.seed}` : name;
+  byId('download').href = url;
+  byId('download').download = name;
+  byId('download').hidden = false;
+  byId('reuse').hidden = !settings;
+  byId('edit-this').hidden = false;
+  showView('result');
+}
+
+function showView(which) {
+  view = which;
+  const editor = mode === 'edit' && photo && which === 'editor';
+  byId('editor').hidden = !editor;
+  byId('image').style.display = editor ? 'none' : '';
+  if (editor) byId('empty').hidden = true;
+  byId('show-photo').hidden = !(mode === 'edit' && photo && !editor);
+}
+
+function setMode(next) {
+  mode = next;
+  byId('mode-create').setAttribute('aria-selected', String(mode === 'create'));
+  byId('mode-edit').setAttribute('aria-selected', String(mode === 'edit'));
+  byId('edit-tools').hidden = mode !== 'edit';
+  byId('ratio-box').hidden = mode === 'edit';
+  byId('generate-label').textContent = mode === 'edit' ? 'Edit image' : 'Generate image';
+  byId('prompt').placeholder = mode === 'edit' ? 'Name the thing and the change, e.g. “Replace the white bus on the right with a yellow taxi” or “Make it snow”…'
+    : 'Describe the subject, lighting, and composition…';
+  showView(mode === 'edit' && photo ? 'editor' : 'result');
+  refreshDimensions();
+}
+
+// Puts a picture (an <img> that has loaded) in the editor, at most photoLimit px on its long edge, with an empty mask.
+function loadPhoto(image) {
+  showError();
+  const scale = Math.min(1, photoLimit / Math.max(image.naturalWidth, image.naturalHeight));
+  const width = Math.max(1, Math.round(image.naturalWidth * scale)), height = Math.max(1, Math.round(image.naturalHeight * scale));
+  for (const canvas of [byId('photo-canvas'), byId('mask-canvas')]) { canvas.width = width; canvas.height = height; }
+  byId('photo-canvas').getContext('2d').drawImage(image, 0, 0, width, height);
+  photo = {width, height, painted: false};
+  setMode('edit');
+  showView('editor');
+}
+
+function openPhoto(url) {
+  const image = new Image();
+  image.onload = () => loadPhoto(image);
+  image.onerror = () => showError('That picture could not be opened. Choose a PNG or JPEG.');
+  image.src = url;
+}
+
+// The painted area as a black-and-white PNG (white = change), or null if nothing is painted.
+function maskData() {
+  if (!photo?.painted) return null;
+  const source = byId('mask-canvas'), out = document.createElement('canvas');
+  out.width = source.width; out.height = source.height;
+  const pixels = source.getContext('2d').getImageData(0, 0, source.width, source.height);
+  let any = false;
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const on = pixels.data[i + 3] > 20;
+    any ||= on;
+    pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = on ? 255 : 0;
+    pixels.data[i + 3] = 255;
+  }
+  if (!any) return null;
+  out.getContext('2d').putImageData(pixels, 0, 0);
+  return out.toDataURL('image/png');
+}
+
+function brushHint() {
+  byId('brush-hint').textContent = photo?.painted
+    ? 'Only the painted parts change; the rest stays exactly as it is.'
+    : 'Paint over what to change; the rest stays as it is. Paint nothing to change the whole photo by the prompt.';
+}
+
+function setupBrush() {
+  const canvas = byId('mask-canvas'), context = canvas.getContext('2d');
+  let last = null;
+  const point = (event) => {
+    const box = canvas.getBoundingClientRect();
+    return [(event.clientX - box.left) * canvas.width / box.width, (event.clientY - box.top) * canvas.width / box.width];
+  };
+  const stroke = (from, to) => {
+    const box = canvas.getBoundingClientRect();
+    context.globalCompositeOperation = erasing ? 'destination-out' : 'source-over';
+    context.strokeStyle = context.fillStyle = '#ff3b3b';
+    context.lineCap = context.lineJoin = 'round';
+    context.lineWidth = byId('brush').valueAsNumber * canvas.width / box.width;
+    context.beginPath();
+    context.moveTo(...from);
+    context.lineTo(...to);
+    context.stroke();
+    if (!erasing && photo && !photo.painted) { photo.painted = true; brushHint(); }
+  };
+  canvas.addEventListener('pointerdown', (event) => {
+    if (busy) return;
+    canvas.setPointerCapture(event.pointerId);
+    last = point(event);
+    stroke(last, last);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!last) return;
+    const next = point(event);
+    stroke(last, next);
+    last = next;
+  });
+  for (const name of ['pointerup', 'pointercancel']) canvas.addEventListener(name, () => { last = null; });
+}
+
+function updateGallery(images) {
+  const key = images.map((entry) => entry.name).join('|');
+  if (imageList === key) return;
+  imageList = key;
+  const cards = images.map((entry) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'tile';
+    const image = document.createElement('img');
+    image.loading = 'lazy';
+    image.src = entry.url;
+    image.alt = entry.settings?.prompt || entry.name;
+    const title = document.createElement('span');
+    title.textContent = entry.settings ? labels[entry.settings.model] : entry.name;
+    card.append(image, title);
+    card.onclick = () => {
+      preview(entry.url, entry.settings, entry.name);
+      byId('create').scrollIntoView({behavior: 'smooth'});
+    };
+    return card;
+  });
+  byId('images').replaceChildren(...cards);
+}
+
+function renderState(job) {
+  busy = job?.state === 'running';
+  byId('generate').disabled = busy || posting;
+  byId('stop').hidden = !busy;
+  byId('stop').disabled = job?.phase === 'Cancelling';
+  byId('progress').hidden = !job;
+  if (!job) return;
+  const status = byId('status');
+  const time = `${Math.floor(job.elapsed / 60)}:${String(job.elapsed % 60).padStart(2, '0')}`;
+  status.textContent = `${job.phase}${job.phase === 'Denoising' ? ` ${job.step}/${job.settings.steps}` : ''} · ${time}`;
+  const bar = byId('bar');
+  if (job.state === 'done') bar.value = 1;
+  else if (job.phase === 'Denoising') bar.value = job.step / job.settings.steps;
+  else if (busy) bar.removeAttribute('value');
+  else bar.value = 0;
+  if (job.state === 'error') showError(job.error);
+  if (job.state === 'done' && displayedJob !== job.id) {
+    displayedJob = job.id;
+    preview(job.image, job.settings, job.image.split('/').pop());
+  }
+}
+
+async function poll() {
+  try {
+    const state = await api(`/api/state?page=${page}`);
+    renderState(state.job);
+    updateGallery(state.images);
+  } catch (error) {
+    showError('Cannot reach Local Image Studio. Reopen it from the Models folder.');
+  } finally {
+    setTimeout(poll, busy ? 800 : 2400);
+  }
+}
+
+byId('settings').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (busy || posting) return;
+  posting = true;
+  byId('generate').disabled = true;
+  showError();
+  try {
+    const request = {
+      model: byId('model').value, ratio: byId('ratio').value, size: byId('size').valueAsNumber || Number(byId('size').value),
+      steps: byId('steps').valueAsNumber, seed: byId('seed').value === '' ? null : byId('seed').valueAsNumber,
+      prompt: byId('prompt').value,
+    };
+    if (mode === 'edit') {
+      if (!photo) throw new Error('Choose a photo to edit first.');
+      Object.assign(request, {mode: 'edit', image: byId('photo-canvas').toDataURL('image/png'), mask: maskData()});
+    }
+    renderState(await api('/api/generate', request));
+  } catch (error) { showError(error.message); }
+  finally { posting = false; byId('generate').disabled = busy; }
+});
+byId('stop').onclick = async () => {
+  try { await api('/api/cancel', {}); byId('stop').disabled = true; }
+  catch (error) { showError(error.message); }
+};
+addEventListener('pagehide', () => {
+  navigator.sendBeacon('/api/closed', new Blob([JSON.stringify({page})], {type: 'application/json'}));
+});
+addEventListener('pageshow', (event) => { if (event.persisted) api(`/api/state?page=${page}`).catch(() => {}); });
+byId('random').onclick = () => { byId('seed').value = ''; };
+byId('model').onchange = () => { byId('steps').value = defaults[byId('model').value]; refreshDimensions(); };
+byId('ratio').onchange = byId('size').onchange = byId('steps').oninput = refreshDimensions;
+byId('reuse').onclick = () => {
+  if (!currentSettings) return;
+  for (const key of ['model', 'ratio', 'size', 'steps', 'seed', 'prompt']) {
+    if (key !== 'ratio' || currentSettings.ratio !== 'photo') byId(key).value = currentSettings[key];
+  }
+  refreshDimensions();
+  byId('prompt').focus();
+};
+byId('image').onerror = () => {
+  byId('image').hidden = true; byId('empty').hidden = false; byId('download').hidden = true; byId('edit-this').hidden = true;
+};
+byId('mode-create').onclick = () => setMode('create');
+byId('mode-edit').onclick = () => setMode('edit');
+byId('photo').onchange = () => {
+  const file = byId('photo').files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  openPhoto(url);
+  byId('photo').value = '';
+};
+byId('edit-this').onclick = () => {
+  openPhoto(byId('image').src);
+  byId('prompt').value = '';
+  byId('prompt').focus();
+};
+byId('show-photo').onclick = () => showView('editor');
+byId('erase').onclick = () => { erasing = !erasing; byId('erase').setAttribute('aria-pressed', String(erasing)); };
+byId('clear').onclick = () => {
+  const canvas = byId('mask-canvas');
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  if (photo) photo.painted = false;
+  brushHint();
+};
+setupBrush();
+byId('prompt').value = sample;
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  byId('theme').setAttribute('aria-pressed', String(theme === 'dark'));
+  try { localStorage.setItem('studio-theme', theme); } catch { /* Storage can be disabled. */ }
+}
+try { setTheme(localStorage.getItem('studio-theme') === 'light' ? 'light' : 'dark'); } catch { setTheme('dark'); }
+byId('theme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+refreshDimensions();
+poll();

@@ -1,0 +1,521 @@
+import argparse
+import base64
+import json
+import mimetypes
+import re
+import secrets
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import urlopen
+
+
+HERE = Path(__file__).resolve().parent
+ASSETS = HERE / 'assets'
+MODELS = {
+    'turbo': ('Z-Image-Turbo', 'Z-Image-Turbo', 'engine-opencl-arm64',
+              'z_image_turbo-Q4_K.gguf', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', 'ae.safetensors', 6),
+    'ideogram': ('Ideogram 4.6 dev', 'Ideogram-4.6-dev', 'engine',
+                 'ideogram_4.6-Q4_K_M.gguf', 'Qwen3VL-8B-Instruct-Q4_K_M.gguf',
+                 'full_encoder_small_decoder.safetensors', 8),
+    'ideogram-fast': ('Ideogram 4.6 dev, fast', 'Ideogram-4.6-dev', 'engine',
+                      'ideogram_4.6-Q4_K_M.gguf', 'Qwen3VL-8B-Instruct-Q4_K_M.gguf',
+                      'full_encoder_small_decoder.safetensors', 2),
+}
+# a16 (its `ideogram` command) does Ideogram's steps on the processor: 3 times as fast as sd-cli on the GPU at 512 px, 9 times
+# at 1024 (10 s a step against 94). Above this long edge Ideogram runs in sd-cli alone, which cannot use the fast add-on.
+A16_LIMIT = 1024
+FAST_LORA = 'ideogram-4.6-dmd2-2steps.safetensors'
+# sd-cli scripts: the first reads the prompt and makes the noise, the second decodes. @NAME@ is filled in by `script`.
+PREPARE = '''# version: 0.0.0
+fn main() {
+    text = load_text_encoder(@ENCODER@, family = "ideogram4_6", backend = "cpu")
+    vae = load_vae(@VAE@, family = "ideogram4_6", backend = @VAE_BACKEND@, conv_direct_mode = "on")
+    model = load_dit(@MODEL@, family = "ideogram4_6", attn_type = "flash", backend = "cpu")
+    c = encode_prompt(text, @PROMPT@, width = @WIDTH@, height = @HEIGHT@)
+    predict = predictor(model, c)
+    @EDIT@
+    base = tensor::zeros(latent_shape(vae, width = @WIDTH@, height = @HEIGHT@))
+    sigmas = make_sigmas(predict, latent = base, steps = @STEPS@, scheduler = "logit_normal")
+    rng = make_rng("cuda", seed = @SEED@)
+    tensor::save(@COND@, c.crossattn)
+    tensor::save(@SIGMAS@, sigmas)
+    tensor::save(@NOISE@, add_noise(predict, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0]))
+    return {}
+}
+'''
+# For an edit, the photo at the picture's size goes to the model as a reference (its latent's mode).
+EDIT = '''photo = tensor::interpolate(image::load(@PHOTO@, channels = 3), axes = [1, 2], size = [@WIDTH@, @HEIGHT@])
+    tensor::save(@REF@, vae_to_dit_latents(vae, vae_encode(vae, photo, rng = make_rng("cuda", seed = 0), posterior = "mode")))'''
+# Direct convolution: 1024 px decodes in 19 s instead of 72, the same pixels to within 1 in 255.
+DECODE = '''# version: 0.0.0
+fn main() {
+    vae = load_vae(@VAE@, family = "ideogram4_6", backend = "GPUOpenCL", conv_direct_mode = "on")
+    image::save(@IMAGE@, vae_decode(vae, dit_to_vae_latents(vae, tensor::load(@LATENT@))))
+    return {}
+}
+'''
+# A brush edit: the new picture where the mask is white, the photo itself elsewhere. The mask is taken in cells of 16 px
+# (a cell counts if any of it is painted) and then smoothed, so the edges blend over about 16 px.
+DECODE_MASKED = '''# version: 0.0.0
+fn main() {
+    vae = load_vae(@VAE@, family = "ideogram4_6", backend = "GPUOpenCL", conv_direct_mode = "on")
+    made = vae_decode(vae, dit_to_vae_latents(vae, tensor::load(@LATENT@)), dtype = "f32")
+    photo = image::to_f32(tensor::interpolate(image::load(@PHOTO@, channels = 3), axes = [1, 2], size = [@WIDTH@, @HEIGHT@]))
+    cells = tensor::interpolate(image::load(@MASK@, channels = 3), axes = [1, 2], size = [@CELLS_W@, @CELLS_H@], mode = "nearest_max")
+    weight = image::to_f32(tensor::interpolate(cells, axes = [1, 2], size = [@WIDTH@, @HEIGHT@]))
+    image::save(@IMAGE@, image::to_u8(tensor::lerp(photo, made, weight)))
+    return {}
+}
+'''
+MAX_UPLOAD = 25 << 20
+# The server stops by itself when no studio page is open: a page closing says so, and a page not heard from for
+# PAGE_GONE seconds counts as closed (a tab in the background still checks in about once a minute). It waits
+# CLOSE_GRACE seconds first, so a reload does not stop it, START_GRACE when no page has opened yet, and never stops
+# during a render: the picture is finished and saved first.
+PAGE_GONE, CLOSE_GRACE, START_GRACE = 150, 10, 120
+PAGE_ID = re.compile(r'[A-Za-z0-9]{8,40}\Z')
+SIZES = (512, 768, 1024, 2048)
+RATIOS = {'1:1': (1, 1), '4:3': (4, 3), '3:4': (3, 4), '3:2': (3, 2),
+          '2:3': (2, 3), '16:9': (16, 9), '9:16': (9, 16)}
+FILE_NAME = re.compile(r'[A-Za-z0-9_-]+\.png\Z')
+PROGRESS = re.compile(r'(?:\|\s*|^step )(\d+)/(\d+)')
+LINE_END = re.compile(rb'\r|\n|\x1b\[K')
+SAMPLES = {
+    'turbo': ('Z-Image-Turbo', 'z-image-turbo-fox-1024-opencl-6steps.png'),
+}
+
+
+def integer(value, low, high, label):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f'{label} must be an integer from {low} to {high}.')
+    return value
+
+
+def engine_lines(stream):
+    # A progress line ends with an erase code; its carriage return comes only with the next step.
+    pending = b''
+    while chunk := stream.read1(4096):
+        *lines, pending = LINE_END.split(pending + chunk)
+        yield from (line.decode('utf-8', 'replace') for line in lines if line.strip())
+    if pending.strip():
+        yield pending.decode('utf-8', 'replace')
+
+
+class Code(str):
+    # A piece of script, put in as it is rather than as a string.
+    pass
+
+
+def script(path, text, values):
+    parts = text.split('@')
+    for i in range(1, len(parts), 2):
+        value = values[parts[i]]
+        parts[i] = str(value) if isinstance(value, (int, Code)) else json.dumps(
+            value.as_posix() if isinstance(value, Path) else value, ensure_ascii=False)
+    path.write_text(''.join(parts), encoding='utf-8')
+    return path
+
+
+def uses_a16(params):
+    return params['model'].startswith('ideogram') and max(params['width'], params['height']) <= A16_LIMIT
+
+
+def picture(value, label, kinds=('png', 'jpeg')):
+    # A data URL from the page: its bytes, kind and size in pixels.
+    if not isinstance(value, str) or not value.startswith('data:image/') or ';base64,' not in value[:40]:
+        raise ValueError(f'The {label} must be a PNG or JPEG picture.')
+    try:
+        data = base64.b64decode(value.split(',', 1)[1], validate=True)
+    except ValueError:
+        raise ValueError(f'The {label} could not be read.') from None
+    if len(data) > MAX_UPLOAD:
+        raise ValueError(f'The {label} is larger than 25 MB.')
+    size = None
+    if data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR':
+        kind, size = 'png', struct.unpack('>II', data[16:24])
+    elif data[:3] == b'\xff\xd8\xff':
+        kind, at = 'jpeg', 2
+        while at + 9 < len(data) and data[at] == 0xff:
+            marker, length = data[at + 1], struct.unpack('>H', data[at + 2:at + 4])[0]
+            if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+                height, width = struct.unpack('>HH', data[at + 5:at + 9])
+                size = width, height
+                break
+            at += 2 + length
+    else:
+        kind = None
+    if kind not in kinds or not size or not all(1 <= side <= 16384 for side in size) or size[0] * size[1] > 64 << 20:
+        raise ValueError(f'The {label} must be a PNG{" or JPEG" if "jpeg" in kinds else ""} picture of at most 64 megapixels.')
+    return data, kind, size
+
+
+def options(payload):
+    model, ratio, size = (payload.get(key) for key in ('model', 'ratio', 'size'))
+    edit = payload.get('mode') == 'edit'
+    if not isinstance(model, str) or model not in MODELS or (not edit and (not isinstance(ratio, str) or ratio not in RATIOS)):
+        raise ValueError('Choose an installed model and aspect ratio.')
+    if type(size) is not int or size not in SIZES:
+        raise ValueError('Choose a resolution of 512, 768, 1024, or 2048.')
+    if model == 'ideogram-fast' and size > A16_LIMIT:
+        raise ValueError(f'The fast Ideogram option works up to {A16_LIMIT} px.')
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 4000 or '\0' in prompt:
+        raise ValueError('Enter a prompt of up to 4,000 characters.')
+    seed = payload.get('seed')
+    uploads = {}
+    if edit:
+        if not model.startswith('ideogram') or size > A16_LIMIT:
+            raise ValueError(f'Editing works with Ideogram, up to {A16_LIMIT} px.')
+        photo, kind, (width, height) = picture(payload.get('image'), 'photo')
+        uploads['photo'] = (photo, kind)
+        if payload.get('mask') is not None:
+            uploads['mask'] = (picture(payload['mask'], 'mask', ('png',))[0], 'png')
+        ratio = 'photo'
+    else:
+        width, height = RATIOS[ratio]
+    scale = size / max(width, height)
+    pixels = lambda side: max(64, round(side * scale / 64) * 64)
+    params = dict(model=model, ratio=ratio, size=size, prompt=prompt.strip(), width=pixels(width),
+                  height=pixels(height), steps=integer(payload.get('steps'), 1, 20, 'Steps'),
+                  seed=secrets.randbelow(2**31) if seed is None else integer(seed, 0, 2**31 - 1, 'Seed'))
+    if edit:
+        params['edit'] = 'brush' if 'mask' in uploads else 'prompt'
+    return params, uploads
+
+
+class Studio:
+    def __init__(self, root):
+        self.root = root
+        self.gallery = root / 'Generated Images'
+        self.gallery.mkdir(exist_ok=True)
+        self.lock = threading.Lock()
+        self.job = None
+        self.process = None
+        self.cancelled = False
+        self.pages = {}
+        self.empty_since = time.monotonic() + START_GRACE - CLOSE_GRACE
+
+    def seen(self, page, closing=False):
+        if not isinstance(page, str) or not PAGE_ID.fullmatch(page):
+            return
+        with self.lock:
+            if closing:
+                self.pages.pop(page, None)
+            else:
+                self.pages[page] = time.monotonic()
+            if not self.pages:
+                self.empty_since = time.monotonic()
+
+    def unused(self):
+        # True when no page has been open for a while and nothing is rendering.
+        now = time.monotonic()
+        with self.lock:
+            for page, last in list(self.pages.items()):
+                if now - last > PAGE_GONE:
+                    del self.pages[page]
+                    if not self.pages:
+                        self.empty_since = now
+            running = self.job and self.job['state'] == 'running'
+            if running:
+                self.empty_since = max(self.empty_since, now)
+            return not self.pages and not running and now - self.empty_since > CLOSE_GRACE
+
+    def info(self):
+        with self.lock:
+            if self.job is None:
+                return None
+            job = dict(self.job)
+            job['elapsed'] = round(job.get('finished', time.monotonic()) - job['started'])
+            return job
+
+    def start(self, params, uploads=None):
+        uploads = uploads or {}
+        _, folder, engine, model, encoder, vae, _ = MODELS[params['model']]
+        root = self.root / folder
+        paths = [root / engine / 'sd-cli.exe', *(root / 'weights' / name for name in (model, encoder, vae))]
+        if uses_a16(params):
+            paths.append(root / engine / 'a16.exe')
+            if params['model'] == 'ideogram-fast':
+                paths.append(root / 'loras' / FAST_LORA)
+        paths = [path.resolve() for path in paths]
+        for path in paths:
+            if not path.is_file():
+                raise ValueError(f'Missing local file: {path.name}')
+        with self.lock:
+            if self.job and self.job['state'] == 'running':
+                raise RuntimeError('A render is already running.')
+            self.cancelled = False
+            self.job = dict(state='running', phase='Loading model', step=0, started=time.monotonic(),
+                            settings=params, id=uuid.uuid4().hex)
+            thread = threading.Thread(target=self.render, args=(paths, params, self.job['id'], uploads), daemon=True)
+            thread.start()
+        return self.info()
+
+    def run(self, args, cwd, output, params):
+        # Runs one engine to its end and follows its progress; False if the render was cancelled.
+        with self.lock:
+            if self.cancelled:
+                return False
+            self.process = subprocess.Popen([str(arg) for arg in args], cwd=cwd, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            proc = self.process
+        with proc.stdout:
+            for line in engine_lines(proc.stdout):
+                output.append(line.strip())
+                step = PROGRESS.search(line)
+                with self.lock:
+                    if self.cancelled:
+                        continue
+                    if 'sampling started' in line:
+                        self.job['phase'] = 'Denoising'
+                    elif 'sample completed' in line:
+                        self.job['phase'] = 'Decoding image'
+                        self.job['step'] = params['steps']
+                    elif step and self.job['phase'] == 'Denoising':
+                        self.job['step'] = min(int(step[1]), params['steps'])
+        code = proc.wait()
+        with self.lock:
+            if self.cancelled:
+                return False
+        if code:
+            raise RuntimeError(next((line for line in reversed(output) if '[E]' in line),
+                                    output[-1] if output and Path(args[0]).name == 'a16.exe' else f'The local engine failed (exit code {code}).'))
+        return True
+
+    def phase(self, name, step=0):
+        with self.lock:
+            if not self.cancelled:
+                self.job.update(phase=name, step=step)
+
+    def render_a16(self, paths, params, image, output, uploads):
+        cli, model, encoder, vae, engine, *lora = paths
+        with tempfile.TemporaryDirectory(prefix='image-studio-', ignore_cleanup_errors=True) as folder:
+            folder = Path(folder)
+            values = {key.upper(): params[key] for key in ('prompt', 'width', 'height', 'steps', 'seed')}
+            values |= dict(MODEL=model, ENCODER=encoder, VAE=vae, IMAGE=image, COND=folder / 'cond.npy',
+                           SIGMAS=folder / 'sigmas.npy', NOISE=folder / 'noise.npy', LATENT=folder / 'latent.npy',
+                           REF=folder / 'ref.npy', CELLS_W=params['width'] // 16, CELLS_H=params['height'] // 16,
+                           EDIT=Code(''), VAE_BACKEND='GPUOpenCL' if 'photo' in uploads else 'cpu')
+            if 'photo' in uploads and 'keep' not in params['prompt'].lower():
+                # Ideogram follows an edit far better when told so (tested: a bus turned into a taxi only with it).
+                values['PROMPT'] = params['prompt'].rstrip() + (' ' if params['prompt'].rstrip()[-1:] in '.!?' else '. ') \
+                    + 'Keep everything else the same.'
+            for name, (data, kind) in uploads.items():
+                values[name.upper()] = folder / f'{name}.{"jpg" if kind == "jpeg" else "png"}'
+                values[name.upper()].write_bytes(data)
+            if 'photo' in uploads:
+                values['EDIT'] = Code(script(folder / 'edit.part', EDIT, values).read_text(encoding='utf-8'))
+            sd = lambda name, text: [cli, '-M', 'dgl', '--script', script(folder / name, text, values)]
+            self.phase('Reading photo and prompt' if 'photo' in uploads else 'Reading prompt')
+            if not self.run(sd('prepare.dgl', PREPARE), cli.parent, output, params):
+                return False
+            self.phase('Denoising')
+            steps = [engine, 'ideogram', 'run', f'model={model}', f'cond={values["COND"]}', f'start={values["NOISE"]}',
+                     f'sigmas={values["SIGMAS"]}', f'out={values["LATENT"]}', *(f'lora={path}' for path in lora),
+                     *([f'ref={values["REF"]}'] if 'photo' in uploads else [])]
+            if not self.run(steps, engine.parent, output, params):
+                return False
+            self.phase('Decoding image', params['steps'])
+            return self.run(sd('decode.dgl', DECODE_MASKED if 'mask' in uploads else DECODE), cli.parent, output, params)
+
+    def render_sd(self, paths, params, image, prompt_file, output):
+        prompt_file.write_text(params['prompt'], encoding='utf-8')
+        cli, model, encoder, vae = paths
+        args = [cli, '--backend', 'te=cpu,vae=GPUOpenCL,diffusion=GPUOpenCL',
+                '--diffusion-model', model, '--llm', encoder, '--vae', vae,
+                '--prompt-file', prompt_file, '--output', image, '--cfg-scale', '1.0',
+                '--sampling-method', 'euler', '--attn-type', 'off,diffusion=flash', '--mmap',
+                # about half the decoding time (Z-Image at 1024: 66 s instead of 141), within 3 in 255
+                '--conv-direct', 'auto,vae=on']
+        for key in ('width', 'height', 'steps', 'seed'):
+            args += [f'--{key}', params[key]]
+        if max(params['width'], params['height']) >= 768:
+            args += ['--vae-tiling', '--vae-tile-size', '512x512']
+        if max(params['width'], params['height']) > 1024:
+            # About half the tiles to decode at 2K, compared with the default overlap of 0.5.
+            args += ['--vae-tile-overlap', '0.25']
+        return self.run(args, cli.parent, output, params)
+
+    def render(self, paths, params, job_id, uploads):
+        filename = f'{params["model"]}-{time.strftime("%Y%m%d-%H%M%S")}-{job_id[:8]}.png'
+        target = self.gallery / filename
+        image = target.with_suffix('.rendering.png')
+        prompt_file = target.with_suffix('.prompt.tmp')
+        record = target.with_suffix('.json.tmp')
+        output = deque(maxlen=12)
+        result = {}
+        try:
+            if uses_a16(params):
+                finished = self.render_a16(paths, params, image, output, uploads)
+            else:
+                finished = self.render_sd(paths, params, image, prompt_file, output)
+            if not finished:
+                return
+            with self.lock:
+                if self.cancelled:
+                    return
+                if not image.is_file():
+                    raise RuntimeError(next((line for line in reversed(output) if '[E]' in line),
+                                            'The local engine did not save an image.'))
+                with image.open('rb') as stream:
+                    header = stream.read(24)
+                if len(header) != 24 or header[:8] != b'\x89PNG\r\n\x1a\n' or struct.unpack('>II', header[16:24]) != (params['width'], params['height']):
+                    raise RuntimeError('The engine returned an image with unexpected dimensions.')
+                record.write_text(json.dumps(params, ensure_ascii=False), encoding='utf-8')
+                record.replace(target.with_suffix('.json'))
+                image.replace(target)
+                result = dict(state='done', phase='Saved', image=f'/images/{filename}')
+        except (OSError, RuntimeError) as error:
+            result = dict(state='error', phase='Render failed', error=str(error))
+        finally:
+            for scratch in (image, prompt_file, record):
+                try:
+                    scratch.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            with self.lock:
+                self.process = None
+                self.job.update(result or dict(state='cancelled', phase='Cancelled'), finished=time.monotonic())
+
+    def cancel(self):
+        with self.lock:
+            if self.job and self.job['state'] == 'running' and not self.cancelled:
+                self.cancelled = True
+                self.job['phase'] = 'Cancelling'
+                if self.process and self.process.poll() is None:
+                    self.process.kill()
+
+    def images(self):
+        entries = []
+        paths = sorted(self.gallery.glob('*.png'), key=lambda path: path.stat().st_mtime, reverse=True)
+        for path in [path for path in paths if FILE_NAME.fullmatch(path.name)][:24]:
+            try:
+                settings = json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                settings = None
+            entries.append(dict(url=f'/images/{path.name}', name=path.name, settings=settings))
+        return entries
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send_data(self, data, media_type, code=200):
+        self.send_response(code)
+        self.send_header('Content-Type', media_type)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_json(self, data, code=200):
+        self.send_data(json.dumps(data).encode(), 'application/json; charset=utf-8', code)
+
+    def do_GET(self):
+        if self.headers.get('Host') != self.server.host:
+            return self.send_json({'error': 'Invalid host.'}, 403)
+        route = unquote(urlsplit(self.path).path)
+        studio = self.server.studio
+        if route == '/api/health':
+            return self.send_json({'service': 'nikunj-local-image-studio'})
+        if route == '/api/state':
+            studio.seen(parse_qs(urlsplit(self.path).query).get('page', [''])[0])
+            return self.send_json({'job': studio.info(), 'images': studio.images()})
+        static = {'/': 'index.html', '/studio.css': 'studio.css', '/studio.js': 'studio.js'}
+        if route in static:
+            path = ASSETS / static[route]
+        elif route.startswith('/images/') and FILE_NAME.fullmatch(route[8:]):
+            path = studio.gallery / route[8:]
+        elif route.startswith('/samples/') and route[9:] in SAMPLES:
+            path = studio.root.joinpath(*SAMPLES[route[9:]])
+        else:
+            return self.send_json({'error': 'File not found.'}, 404)
+        try:
+            self.send_data(path.read_bytes(), mimetypes.guess_type(path)[0] or 'application/octet-stream')
+        except FileNotFoundError:
+            self.send_json({'error': 'File not found.'}, 404)
+
+    def do_POST(self):
+        if (self.headers.get('Host') != self.server.host or self.headers.get('Origin') != self.server.url
+                or self.headers.get_content_type() != 'application/json'):
+            return self.send_json({'error': 'This action must originate from the local studio.'}, 403)
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+            if not 1 <= length <= (80 << 20 if self.path == '/api/generate' else 32000):
+                raise ValueError('Invalid request size.')
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError('Invalid settings.')
+            if self.path == '/api/generate':
+                return self.send_json(self.server.studio.start(*options(payload)), 202)
+            if self.path == '/api/closed':
+                self.server.studio.seen(payload.get('page'), closing=True)
+                return self.send_json({'ok': True})
+            if self.path == '/api/cancel':
+                self.server.studio.cancel()
+                return self.send_json({'ok': True})
+            self.send_json({'error': 'Unknown action.'}, 404)
+        except (ValueError, UnicodeError) as error:
+            self.send_json({'error': str(error)}, 400)
+        except RuntimeError as error:
+            self.send_json({'error': str(error)}, 409)
+
+
+class Server(ThreadingHTTPServer):
+    # One studio per port: Windows would otherwise let a second copy bind the same port and share its requests.
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--models', type=Path, default=HERE.parent)
+    parser.add_argument('--port', type=int, default=7868)
+    parser.add_argument('--open', action='store_true')
+    args = parser.parse_args()
+    host = f'127.0.0.1:{args.port}'
+    url = f'http://{host}'
+    try:
+        server = Server(('127.0.0.1', args.port), Handler)
+    except OSError:
+        if args.open:
+            with urlopen(f'{url}/api/health', timeout=2) as response:
+                if json.load(response).get('service') == 'nikunj-local-image-studio':
+                    webbrowser.open(url)
+                    return
+        raise
+    with server:
+        server.host, server.url, server.studio = host, url, Studio(args.models.resolve())
+        if args.open:
+            threading.Timer(0.35, lambda: webbrowser.open(url)).start()
+
+        def watch():
+            while not server.studio.unused():
+                time.sleep(2)
+            server.shutdown()
+        threading.Thread(target=watch, daemon=True).start()
+        try:
+            server.serve_forever()
+        finally:
+            server.studio.cancel()
+
+
+if __name__ == '__main__':
+    main()

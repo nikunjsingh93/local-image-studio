@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Image Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">✦</span> Local Image Studio</a>
+    <nav aria-label="Studio navigation"><a href="#create">Create</a><a href="#gallery">Gallery</a></nav>
+    <div class="top-actions"><span class="local"><i></i> On this device</span><button id="theme" type="button" aria-pressed="true">Dark mode</button></div>
+  </header>
+  <main id="create">
+    <div class="intro"><h1>Create an image</h1><p>Choose a local model and describe what you want to make.</p></div>
+    <div class="workspace">
+      <form id="settings" class="panel controls">
+        <div class="modes" role="tablist" aria-label="Mode"><button id="mode-create" type="button" role="tab" aria-selected="true">Create</button><button id="mode-edit" type="button" role="tab" aria-selected="false">Edit a photo</button></div>
+        <div id="edit-tools" hidden>
+          <label for="photo">Photo</label>
+          <input id="photo" type="file" accept="image/png,image/jpeg">
+          <p class="hint">Or choose <b>Edit this image</b> above any picture.</p>
+          <label for="brush">Brush</label>
+          <div class="brush"><input id="brush" type="range" min="8" max="160" value="48" aria-label="Brush size"><button id="erase" type="button" aria-pressed="false">Erase</button><button id="clear" type="button">Clear</button></div>
+          <p class="hint" id="brush-hint">Paint over what to change; the rest stays as it is. Paint nothing to change the whole photo by the prompt.</p>
+        </div>
+        <label for="model">Model</label>
+        <select id="model"><option value="turbo">Z-Image-Turbo</option><option value="ideogram">Ideogram 4.6 dev</option><option value="ideogram-fast">Ideogram 4.6 dev · Fast</option></select>
+        <label for="prompt">Prompt</label>
+        <textarea id="prompt" maxlength="4000" required placeholder="Describe the subject, lighting, and composition…"></textarea>
+        <div class="row" id="shape">
+          <div id="ratio-box"><label for="ratio">Aspect ratio</label><select id="ratio">
+            <option value="1:1">1:1 · Square</option><option value="4:3">4:3 · Landscape</option><option value="3:4">3:4 · Portrait</option>
+            <option value="3:2">3:2 · Photo</option><option value="2:3">2:3 · Portrait</option><option value="16:9">16:9 · Wide</option><option value="9:16">9:16 · Vertical</option>
+          </select></div>
+          <div><label for="size">Long edge</label><select id="size"><option value="2048">2048 px · 2K</option><option value="1024" selected>1024 px</option><option value="768">768 px</option><option value="512">512 px</option></select></div>
+        </div>
+        <p class="dimensions" id="dimensions">1024 × 1024 native</p>
+        <div class="row generation">
+          <div><label for="steps">Steps</label><input id="steps" type="number" value="6" min="1" max="20" required></div>
+          <div><label for="seed">Seed</label><div class="seed"><input id="seed" type="number" min="0" max="2147483647" placeholder="Random"><button class="icon" id="random" type="button" title="Clear seed for a random result" aria-label="Set random seed">⟳</button></div></div>
+        </div>
+        <p id="hint" class="hint">Full decoder · 6 steps recommended</p>
+        <div class="actions"><button id="generate" class="primary" type="submit"><span id="generate-label">Generate image</span> <span aria-hidden="true">↗</span></button><button id="stop" type="button" hidden>Stop</button></div>
+        <p id="error" class="error" role="alert" hidden></p>
+      </form>
+      <section class="panel preview" aria-label="Image preview">
+        <div class="preview-head"><div><h2>Preview</h2><p id="caption">Z-Image-Turbo · 1024 × 1024</p></div><div><button id="show-photo" type="button" hidden>Back to photo</button> <button id="edit-this" type="button" hidden>Edit this image</button> <button id="reuse" type="button" hidden>Use settings</button> <a id="download" class="button" href="/samples/turbo" download="z-image-turbo.png">Download</a></div></div>
+        <div class="image-stage"><img id="image" src="/samples/turbo" alt="A red fox in a misty forest, generated locally"><p id="empty" hidden>Your generated image will appear here.</p><div id="editor" class="editor" hidden><canvas id="photo-canvas"></canvas><canvas id="mask-canvas" aria-label="Paint over the parts to change"></canvas></div></div>
+        <div class="progress" id="progress" hidden><progress id="bar" max="1"></progress><span id="status" role="status"></span></div>
+      </section>
+    </div>
+    <section id="gallery" class="gallery-section"><div class="gallery-head"><h2>Gallery</h2><p>Saved on this laptop</p></div><div id="images" class="gallery"></div></section>
+  </main>
+</body>
+</html>
