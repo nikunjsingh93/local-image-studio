@@ -89,6 +89,9 @@ fn main() {
 }
 '''
 MAX_UPLOAD = 25 << 20
+# a16 keeps Ideogram loaded between renders (`a16 ideogram serve`), and ends itself after this many seconds without one,
+# which frees its memory (about 9 GB). The studio starts a new one a little before that.
+KEEP_LOADED = 120
 # The server stops by itself when no studio page is open: a page closing says so, and a page not heard from for
 # PAGE_GONE seconds counts as closed (a tab in the background still checks in about once a minute). It waits
 # CLOSE_GRACE seconds first, so a reload does not stop it, START_GRACE when no page has opened yet, and never stops
@@ -226,6 +229,7 @@ class Studio:
         self.job = None
         self.process = None
         self.cancelled = False
+        self.kept = None  # (its start arguments, the process, its lines, when it last finished a job)
         self.pages = {}
         self.empty_since = time.monotonic() + START_GRACE - CLOSE_GRACE
 
@@ -316,6 +320,53 @@ class Studio:
                                     output[-1] if output and Path(args[0]).name == 'a16.exe' else f'The local engine failed (exit code {code}).'))
         return True
 
+    def run_kept(self, start, cwd, job, output, params):
+        # Like `run`, through the a16 process that keeps the model loaded: started when there is none, or none for these
+        # settings, or it has been idle so long that it is about to end itself.
+        with self.lock:
+            if self.cancelled:
+                return False
+            kept = self.kept
+            if kept and (kept[0] != start or kept[1].poll() is not None or time.monotonic() - kept[3] > KEEP_LOADED - 10):
+                if kept[1].poll() is None:
+                    kept[1].kill()
+                kept = self.kept = None
+            if kept is None:
+                self.job['phase'] = 'Loading model'
+                proc = subprocess.Popen([str(arg) for arg in start] + [f'idle={KEEP_LOADED}'], cwd=cwd, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                kept = self.kept = [start, proc, engine_lines(proc.stdout), time.monotonic()]
+            self.process = kept[1]
+        try:
+            kept[1].stdin.write(('\t'.join(str(arg) for arg in job) + '\n').encode('utf-8'))
+            kept[1].stdin.flush()
+        except OSError:
+            pass
+        for line in kept[2]:
+            line = line.strip()
+            output.append(line)
+            if line == 'ready':
+                self.phase('Denoising')
+            if line == 'done' or line.startswith('error:'):
+                kept[3] = time.monotonic()
+                with self.lock:
+                    if self.cancelled:
+                        return False
+                if line == 'done':
+                    return True
+                raise RuntimeError(line.removeprefix('error: '))
+            step = PROGRESS.search(line)
+            with self.lock:
+                if not self.cancelled and step and self.job['phase'] == 'Denoising':
+                    self.job['step'] = min(int(step[1]), params['steps'])
+        # it ended: cancelled (killed), or failed
+        with self.lock:
+            self.kept = None
+            if self.cancelled:
+                return False
+        raise RuntimeError(output[-1] if output else 'The a16 engine stopped.')
+
     def phase(self, name, step=0):
         with self.lock:
             if not self.cancelled:
@@ -355,10 +406,10 @@ class Studio:
             if not kept.is_file():
                 keep_prompt(values['COND'], kept)
             self.phase('Denoising')
-            steps = [engine, 'ideogram', 'run', f'model={model}', f'cond={values["COND"]}', f'start={values["NOISE"]}',
-                     f'sigmas={values["SIGMAS"]}', f'out={values["LATENT"]}', *(f'lora={path}' for path in lora),
-                     *([f'ref={values["REF"]}'] if 'photo' in uploads else [])]
-            if not self.run(steps, engine.parent, output, params):
+            start = [engine, 'ideogram', 'serve', f'model={model}', *(f'lora={path}' for path in lora)]
+            job = [f'cond={values["COND"]}', f'start={values["NOISE"]}', f'sigmas={values["SIGMAS"]}', f'out={values["LATENT"]}',
+                   *([f'ref={values["REF"]}'] if 'photo' in uploads else [])]
+            if not self.run_kept(start, engine.parent, job, output, params):
                 return False
             self.phase('Decoding image', params['steps'])
             return self.run(sd('decode.dgl', DECODE_MASKED if 'mask' in uploads else DECODE), cli.parent, output, params)

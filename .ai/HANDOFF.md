@@ -12,6 +12,12 @@ gallery. It is in this private repository since 2026-12-15; the folder in the mo
 
 ## Recently Completed
 
+- 2026-12-15, later: a16 stays loaded between Ideogram renders (`a16 ideogram serve`, a16 `638f127`) and ends itself after 2 idle
+  minutes; a16's image products are another 4 to 5 % faster (NEON). Measured in the app: Fast at 1024 in 40 to 42 s; 8 steps at 1024
+  in 107 s with the same pixels as that morning's 111 s render, on a laptop hot from an hour of tests (the steps were slower
+  than in the morning). Checked: a16 ended 120 s after its last job; switching between normal and Fast starts a new one.
+  sd-cli's models are still loaded each render (the prompt reader 1.3 s, the decoder a little); it has no mode that keeps them.
+
 - 2026-12-15, faster without changing pictures: read prompts are kept and reused, sd-cli uses every core, and a16's image products
   are about 9 % faster (a16 `6562abe`, copied into `Ideogram-4.6-dev/engine/`). An 8-step 1024 picture: 111 s, 100 s with a kept
   prompt (about 170 s before). Checked: the same seed with a kept prompt gives the same pixels; Z-Image at 512 the same pixels with
@@ -44,5 +50,5 @@ See `.ai/PROJECT.md`: the missing turbo sample, and estimates not all measured.
 ## Next Steps
 
 - Measure a Z-Image picture at 1024 in the app and correct its estimate in `studio.js`.
-- Faster still, same pictures: keep the models loaded between renders (a lasting sd-cli or a16 process); a16's NEON products.
+- Measure the 8-step 1024 picture again on a cool laptop and adjust the estimate if needed.
 - Maybe: more than one reference photo (Ideogram takes several, up to 20480 tokens; a16 takes one now), and a softer mask edge.

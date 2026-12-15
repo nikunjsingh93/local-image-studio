@@ -47,7 +47,11 @@ job and gallery (the page polls every 0.8 s while busy, 2.4 s otherwise). `POST 
    and read back the next time: the same pixels (checked at 1024), and preparing takes 0.1 s. For an edit, `EDIT` is put in (as
    `Code`, not a string): the photo, resized to the picture's size, VAE-encoded (`posterior = "mode"`). Every sd-cli run gets
    `-t <cores>`: without it sd-cli used fewer threads (prompt reading 12.6 s instead of 7.8 s; the same result).
-2. `a16.exe ideogram run ... [lora=] [ref=]`: the steps. Progress lines `step n/m`.
+2. The steps in `a16.exe ideogram serve model= [lora=] idle=120`, which keeps the model loaded (`Studio.run_kept`, `self.kept`):
+   a job is one tab-separated line `cond= start= sigmas= out= [ref=]`, answered by `done` or `error: ...`; progress lines
+   `step n/m`. A new one starts when there is none, the settings differ (Fast or not), or the last job was more than 110 s ago;
+   after 120 s without a job a16 ends itself and frees its memory (about 15 GB at 1024). Stop or the studio closing ends it too.
+   Keeping it saves the load, about 2 s a render; the pixels are the same.
 3. `DECODE` or `DECODE_MASKED` (DGL, GPU, `conv_direct_mode = "on"`).
 
 Ideogram above 1024 px goes through `sd-cli` alone (`render_sd`); Fast and editing are limited to 1024.
@@ -69,7 +73,8 @@ start, before any page), and no render running, the server stops. A render is al
 
 | | time |
 |---|---|
-| Ideogram 8 steps, 1024 x 1024 | 111 s; 100 s with a kept prompt (about 170 s before 2026-12-15) |
+| Ideogram 8 steps, 1024 x 1024 | 111 s; 100 s with a kept prompt (about 170 s before 2026-12-15); 107 s on a hot laptop with a16 kept |
+| Ideogram Fast, 1024 x 1024 | 40 to 42 s (prompt kept; 1 min 41 s on 2026-12-14) |
 | Ideogram Fast, 1024 x 1024 | 1 min 41 s (with the old 70 s decoding) |
 | Ideogram 12 steps, 1024 x 1024 | 3 min 34 s (with the old decoding) |
 | Ideogram brush edit, 8 steps, 512 x 384 | 36 s |
