@@ -38,8 +38,11 @@ function showError(message = '') {
 
 function refreshDimensions() {
   const editing = mode === 'edit';
-  for (const option of byId('model').options) option.disabled = editing && !option.value.startsWith('ideogram');
-  if (byId('model').selectedOptions[0]?.disabled) { byId('model').value = 'ideogram'; byId('steps').value = defaults.ideogram; }
+  for (const option of byId('model').options) option.disabled = (editing && !option.value.startsWith('ideogram')) || option.dataset.missing === '1';
+  if (byId('model').selectedOptions[0]?.disabled) {
+    const next = [...byId('model').options].find((option) => !option.disabled);
+    if (next) { byId('model').value = next.value; byId('steps').value = defaults[next.value]; }
+  }
   const fast = byId('model').value === 'ideogram-fast' || editing;
   for (const option of byId('size').options) option.disabled = fast && Number(option.value) > fastLimit;
   if (byId('size').selectedOptions[0]?.disabled) byId('size').value = String(fastLimit);
@@ -334,6 +337,67 @@ async function deletePicture(name) {
 }
 byId('delete-shown').onclick = () => shownName && deletePicture(shownName);
 
+// Imported models: the menu offers only those the studio can run; Settings lists them and their files.
+let models = {};
+async function loadModels() {
+  const data = await api('/api/models');
+  models = data;
+  for (const option of byId('model').options) {
+    const entry = data.models[option.value];
+    option.dataset.missing = entry && !entry.ready ? '1' : '';
+    option.textContent = labels[option.value] + (entry && !entry.ready ? ' (not imported)' : '');
+  }
+  const list = Object.entries(data.families).map(([family, info]) => {
+    const item = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = info.name;
+    const state = document.createElement('span');
+    state.className = 'state' + (info.files ? ' ready' : '');
+    state.textContent = info.files ? (family === 'ideogram' && !info.files.lora ? 'Imported (no Fast add-on)' : 'Imported') : 'Not imported';
+    item.append(name, state);
+    if (info.files) {
+      const forget = document.createElement('button');
+      forget.type = 'button';
+      forget.textContent = 'Remove';
+      forget.title = 'Forget this model (its files are not deleted)';
+      forget.onclick = async () => { await api('/api/forget', {family}); await loadModels(); };
+      const files = document.createElement('span');
+      files.className = 'files';
+      files.textContent = Object.values(info.files).join(' · ');
+      item.append(files, forget);
+    } else {
+      const files = document.createElement('span');
+      files.className = 'files';
+      files.textContent = 'Needs: ' + (family === 'turbo'
+        ? 'z_image_turbo-Q4_K.gguf, Qwen3-4B-Instruct-2507-Q4_K_M.gguf, ae.safetensors'
+        : 'ideogram_4.6-Q4_K_M.gguf, Qwen3VL-8B-Instruct-Q4_K_M.gguf, full_encoder_small_decoder.safetensors (Fast: ideogram-4.6-dmd2-2steps.safetensors)');
+      item.append(files);
+    }
+    return item;
+  });
+  byId('model-list').replaceChildren(...list);
+  if (!data.engines_ready) showError(`The engines are missing from ${data.engines}. Download the studio again.`);
+  else if (!Object.values(data.models).some((m) => m.ready)) showError('No model imported yet: open Settings and choose Import models.');
+  refreshDimensions();
+}
+byId('import-models').onclick = async () => {
+  const note = byId('import-note');
+  note.hidden = true;
+  try {
+    const chosen = await api('/api/choose-folder', {purpose: 'models'});
+    if (!chosen.gallery) return;
+    note.hidden = false;
+    note.textContent = 'Looking for model files…';
+    const result = await api('/api/import', {folder: chosen.gallery});
+    note.textContent = `Imported: ${result.imported.join(', ')}.`;
+    await loadModels();
+    if (byId('error').textContent.startsWith('No model imported')) showError();
+  } catch (error) {
+    note.hidden = false;
+    note.textContent = error.message;
+  }
+};
+
 async function loadFolder() {
   const prefs = await api('/api/settings');
   byId('gallery-folder').textContent = `Saved in ${prefs.gallery}`;
@@ -341,7 +405,7 @@ async function loadFolder() {
 }
 byId('open-prefs').onclick = async () => {
   byId('prefs-error').hidden = true;
-  try { byId('gallery-path').value = (await loadFolder()).gallery; } catch (error) { showError(error.message); return; }
+  try { byId('gallery-path').value = (await loadFolder()).gallery; await loadModels(); } catch (error) { showError(error.message); return; }
   byId('prefs').showModal();
 };
 byId('choose-folder').onclick = async () => {
@@ -367,6 +431,7 @@ byId('prefs-form').addEventListener('submit', async (event) => {
   }
 });
 loadFolder().catch(() => {});
+loadModels().catch(() => {});
 // A photo dropped anywhere on the page goes to the editor (otherwise the browser would leave the studio to show it).
 addEventListener('dragover', (event) => { event.preventDefault(); });
 addEventListener('drop', (event) => {

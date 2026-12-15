@@ -14,6 +14,13 @@ so clone this repository to work on it (for example into `Documents\Projects`), 
 
 ## Recently Completed
 
+- 2026-12-15, evening: the app is self-contained for any Snapdragon X laptop: `engines\` (sd-cli, a16) and `python\` (bundled)
+  in the app folder, models imported in Settings (found by name, nothing copied), a16 only with SME, a PowerShell folder picker,
+  the browser launcher and the missing sample picture removed, an MIT license, the release zip from `package.ps1 -Zip` (28 MB).
+  Checked: import (a folder without models refused; the owner's Models found both, with Fast), renders at 512 with the app's
+  engines (Fast 18 s, Z-Image 50 s, Ideogram 8 steps 28 s with the bundled Python), the unzipped app starting on its own Python
+  and importing by itself. The owner's working copy is now a clone outside the models folder.
+
 - 2026-12-15, afternoon: a desktop app (`desktop/`, Tauri 2), installed with `package.ps1` into `Documents\Apps\Local Image Studio`
   (program 3 MB, `studio\`, `webview\`). The gallery moved to `Pictures\Generated Images`, with a Settings dialog to change the
   folder and delete buttons (Recycle Bin). Checked: the app starts its server in under a second and shows the page; closing the

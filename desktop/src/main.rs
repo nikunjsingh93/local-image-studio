@@ -50,7 +50,7 @@ fn healthy(port: u16) -> bool {
     let mut answer = String::new();
     stream.write_all(request.as_bytes()).is_ok()
         && stream.read_to_string(&mut answer).is_ok()
-        && answer.contains("nikunj-local-image-studio")
+        && answer.contains("local-image-studio")
 }
 
 fn start(app: &tauri::AppHandle) -> Result<u16, String> {

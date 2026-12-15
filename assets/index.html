@@ -47,8 +47,8 @@
         <p id="error" class="error" role="alert" hidden></p>
       </form>
       <section class="panel preview" aria-label="Image preview">
-        <div class="preview-head"><div><h2>Preview</h2><p id="caption">Z-Image-Turbo · 1024 × 1024</p></div><div><button id="show-photo" type="button" hidden>Back to photo</button> <button id="edit-this" type="button" hidden>Edit this image</button> <button id="reuse" type="button" hidden>Use settings</button> <a id="download" class="button" href="/samples/turbo" download="z-image-turbo.png">Download</a> <button id="delete-shown" class="danger" type="button" hidden>Delete</button></div></div>
-        <div class="image-stage"><img id="image" src="/samples/turbo" alt="A red fox in a misty forest, generated locally"><p id="empty" hidden>Your generated image will appear here.</p><div id="editor" class="editor" hidden><canvas id="photo-canvas"></canvas><canvas id="mask-canvas" aria-label="Paint over the parts to change"></canvas></div></div>
+        <div class="preview-head"><div><h2>Preview</h2><p id="caption">Nothing made yet</p></div><div><button id="show-photo" type="button" hidden>Back to photo</button> <button id="edit-this" type="button" hidden>Edit this image</button> <button id="reuse" type="button" hidden>Use settings</button> <a id="download" class="button" href="#" download hidden>Download</a> <button id="delete-shown" class="danger" type="button" hidden>Delete</button></div></div>
+        <div class="image-stage"><img id="image" alt="" hidden><p id="empty">Your generated image will appear here.</p><div id="editor" class="editor" hidden><canvas id="photo-canvas"></canvas><canvas id="mask-canvas" aria-label="Paint over the parts to change"></canvas></div></div>
         <div class="progress" id="progress" hidden><progress id="bar" max="1"></progress><span id="status" role="status"></span></div>
       </section>
     </div>
@@ -57,6 +57,13 @@
   <dialog id="prefs" aria-labelledby="prefs-title">
     <form method="dialog" id="prefs-form">
       <h2 id="prefs-title">Settings</h2>
+      <h3>Models</h3>
+      <p class="hint">Models stay where you keep them: pick a folder that holds model files (folders inside it are searched too) and
+        the studio remembers where they are.</p>
+      <ul id="model-list" class="model-list"></ul>
+      <div class="actions"><button id="import-models" type="button">Import models…</button></div>
+      <p id="import-note" class="hint" hidden></p>
+      <h3>Pictures</h3>
       <label for="gallery-path">Folder for generated pictures</label>
       <div class="seed"><input id="gallery-path" type="text" spellcheck="false" required><button id="choose-folder" type="button">Choose…</button></div>
       <p class="hint">New pictures are saved here, and the gallery shows this folder. Pictures already saved stay where they are.</p>

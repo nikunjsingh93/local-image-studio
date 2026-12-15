@@ -27,16 +27,22 @@ from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / 'assets'
-MODELS = {
-    'turbo': ('Z-Image-Turbo', 'Z-Image-Turbo', 'engine-opencl-arm64',
-              'z_image_turbo-Q4_K.gguf', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', 'ae.safetensors', 6),
-    'ideogram': ('Ideogram 4.6 dev', 'Ideogram-4.6-dev', 'engine',
-                 'ideogram_4.6-Q4_K_M.gguf', 'Qwen3VL-8B-Instruct-Q4_K_M.gguf',
-                 'full_encoder_small_decoder.safetensors', 8),
-    'ideogram-fast': ('Ideogram 4.6 dev, fast', 'Ideogram-4.6-dev', 'engine',
-                      'ideogram_4.6-Q4_K_M.gguf', 'Qwen3VL-8B-Instruct-Q4_K_M.gguf',
-                      'full_encoder_small_decoder.safetensors', 2),
+# The engines come with the app, in `engines` beside the `studio` folder (or `--engines`): sd-cli.exe (stable-diffusion.cpp,
+# OpenCL on the Adreno) and a16.exe. The models are imported: the owner picks a folder, the studio finds these files in it
+# (by name, any case, up to IMPORT_DEPTH folders down) and keeps where they are in settings.json. Nothing is copied.
+FAMILIES = {
+    'turbo': ('Z-Image-Turbo', {'model': 'z_image_turbo-Q4_K.gguf', 'encoder': 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+                                'vae': 'ae.safetensors'}),
+    'ideogram': ('Ideogram 4.6 dev', {'model': 'ideogram_4.6-Q4_K_M.gguf', 'encoder': 'Qwen3VL-8B-Instruct-Q4_K_M.gguf',
+                                      'vae': 'full_encoder_small_decoder.safetensors'}),
 }
+# What the page offers: (the label, its family, whether it needs the fast add-on, default steps).
+MODELS = {
+    'turbo': ('Z-Image-Turbo', 'turbo', False, 6),
+    'ideogram': ('Ideogram 4.6 dev', 'ideogram', False, 8),
+    'ideogram-fast': ('Ideogram 4.6 dev, fast', 'ideogram', True, 2),
+}
+IMPORT_DEPTH = 4
 # a16 (its `ideogram` command) does Ideogram's steps on the processor: 3 times as fast as sd-cli on the GPU at 512 px, 9 times
 # at 1024 (10 s a step against 94). Above this long edge Ideogram runs in sd-cli alone, which cannot use the fast add-on.
 A16_LIMIT = 1024
@@ -138,36 +144,66 @@ def recycle(paths):
         raise OSError('Windows could not move the picture to the Recycle Bin.')
 
 
-def models_folder():
-    # The folder holding the model folders: settings.json's "models", else the folder around the studio (the working copy
-    # lives in Models), else Documents\Models (the desktop app lives in its own folder).
+def load_settings():
     try:
-        saved = json.loads(SETTINGS.read_text(encoding='utf-8')).get('models')
+        saved = json.loads(SETTINGS.read_text(encoding='utf-8'))
+        return saved if isinstance(saved, dict) else {}
     except (OSError, ValueError):
-        saved = None
-    if saved:
-        return Path(saved)
-    if any((HERE.parent / spec[1]).is_dir() for spec in MODELS.values()):
-        return HERE.parent
-    return Path.home() / 'Documents' / 'Models'
+        return {}
 
 
-def choose_folder(start):
-    # Windows' folder picker, in front of the studio.
-    import tkinter
-    from tkinter import filedialog
-    root = tkinter.Tk()
-    root.withdraw()
-    root.attributes('-topmost', True)
+def save_settings(**changes):
+    SETTINGS.write_text(json.dumps({**load_settings(), **changes}, indent=2), encoding='utf-8')
+
+
+def engines_folder():
+    # `engines` beside the `studio` folder in the app; in a working copy, `engines` inside it (not committed).
+    for folder in (HERE.parent / 'engines', HERE / 'engines'):
+        if (folder / 'sd-cli.exe').is_file():
+            return folder
+    return HERE.parent / 'engines'
+
+
+def find_models(folder):
+    # The model files under `folder`: {family: {role: path}} for each family with all its files, the fast add-on as 'lora'.
+    wanted = {name.lower(): (family, role) for family, (_, files) in FAMILIES.items() for role, name in files.items()}
+    wanted[FAST_LORA.lower()] = ('ideogram', 'lora')
+    found = {}
+    folder = Path(folder)
+    for top, dirs, files in os.walk(folder):
+        depth = len(Path(top).relative_to(folder).parts)
+        dirs[:] = [] if depth >= IMPORT_DEPTH else [d for d in dirs if not d.startswith('.')]
+        for name in files:
+            if name.lower() in wanted:
+                family, role = wanted[name.lower()]
+                found.setdefault(family, {}).setdefault(role, str(Path(top) / name))
+    return {family: roles for family, roles in found.items() if set(FAMILIES[family][1]) <= set(roles)}
+
+
+def choose_folder(start, title):
+    # Windows' folder picker (through Windows PowerShell, which every Windows has), in front of the studio. None if cancelled.
+    script = ('[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $o = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; '
+              '$d = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{Description=$env:STUDIO_TITLE; '
+              'SelectedPath=$env:STUDIO_START; ShowNewFolderButton=$true}; '
+              'if ($d.ShowDialog($o) -eq "OK") { [Console]::Out.Write($d.SelectedPath) }')
+    env = {**os.environ, 'STUDIO_TITLE': title, 'STUDIO_START': str(start)}
+    result = subprocess.run(['powershell.exe', '-NoProfile', '-STA', '-NonInteractive', '-Command', script], env=env,
+                            capture_output=True, timeout=3600, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    chosen = result.stdout.decode('utf-8', 'replace').strip()
+    return chosen or None
+
+
+def has_sme():
+    # a16 is built for processors with SME (Snapdragon X2); without it (X1) Ideogram's steps run in sd-cli instead.
     try:
-        return filedialog.askdirectory(parent=root, initialdir=str(start), title='Folder for generated pictures', mustexist=False)
-    finally:
-        root.destroy()
+        return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(70))  # PF_ARM_SME_INSTRUCTIONS_AVAILABLE
+    except (AttributeError, OSError):
+        return False
+
+
+SME = has_sme()
 PROGRESS = re.compile(r'(?:\|\s*|^step )(\d+)/(\d+)')
 LINE_END = re.compile(rb'\r|\n|\x1b\[K')
-SAMPLES = {
-    'turbo': ('Z-Image-Turbo', 'z-image-turbo-fox-1024-opencl-6steps.png'),
-}
 
 
 def integer(value, low, high, label):
@@ -215,7 +251,7 @@ def keep_prompt(cond, kept):
 
 
 def uses_a16(params):
-    return params['model'].startswith('ideogram') and max(params['width'], params['height']) <= A16_LIMIT
+    return SME and params['model'].startswith('ideogram') and max(params['width'], params['height']) <= A16_LIMIT
 
 
 def picture(value, label, kinds=('png', 'jpeg')):
@@ -282,13 +318,17 @@ def options(payload):
 
 
 class Studio:
-    def __init__(self, root, gallery=None):
-        self.root = root
+    def __init__(self, engines, gallery=None, scan=None):
+        self.engines = engines
+        # The first start imports what it finds in the old place, Documents\Models (or --models), once.
+        if 'models' not in load_settings() and scan and scan.is_dir() and gallery is None:
+            save_settings(models=find_models(scan))
+            LOG.info('imported models from %s: %s', scan, ', '.join(load_settings()['models']) or 'none')
         # A gallery given on the command line (tests) is used but not saved.
         self.fixed = gallery is not None
         try:
-            saved = json.loads(SETTINGS.read_text(encoding='utf-8')).get('gallery')
-        except (OSError, ValueError):
+            saved = load_settings().get('gallery')
+        except AttributeError:
             saved = None
         self.gallery = Path(gallery or saved or pictures_folder() / 'Generated Images')
         self.gallery.mkdir(parents=True, exist_ok=True)
@@ -339,17 +379,24 @@ class Studio:
 
     def start(self, params, uploads=None):
         uploads = uploads or {}
-        _, folder, engine, model, encoder, vae, _ = MODELS[params['model']]
-        root = self.root / folder
-        paths = [root / engine / 'sd-cli.exe', *(root / 'weights' / name for name in (model, encoder, vae))]
+        label, family, fast, _ = MODELS[params['model']]
+        files = load_settings().get('models', {}).get(family)
+        if not files:
+            raise ValueError(f'{FAMILIES[family][0]} is not imported yet: choose Settings, then Import models.')
+        if fast and not SME:
+            raise ValueError('Fast needs a Snapdragon X2 (its SME unit); use Ideogram 4.6 dev without Fast.')
+        if fast and not files.get('lora'):
+            raise ValueError(f'The fast add-on ({FAST_LORA}) was not found with {FAMILIES[family][0]}: import its folder too.')
+        paths = [self.engines / 'sd-cli.exe', *(Path(files[role]) for role in ('model', 'encoder', 'vae'))]
         if uses_a16(params):
-            paths.append(root / engine / 'a16.exe')
-            if params['model'] == 'ideogram-fast':
-                paths.append(root / 'loras' / FAST_LORA)
+            paths.append(self.engines / 'a16.exe')
+            if fast:
+                paths.append(Path(files['lora']))
         paths = [path.resolve() for path in paths]
         for path in paths:
             if not path.is_file():
-                raise ValueError(f'Missing local file: {path.name}')
+                where = 'the app\'s engines folder' if path.parent == self.engines.resolve() else str(path.parent)
+                raise ValueError(f'Missing file: {path.name} (in {where}). Import the model again if it moved.')
         with self.lock:
             if self.job and self.job['state'] == 'running':
                 raise RuntimeError('A render is already running.')
@@ -575,11 +622,7 @@ class Studio:
                 raise RuntimeError('Change the folder when the render has finished.')
             self.gallery = folder
             if not self.fixed:
-                try:
-                    saved = json.loads(SETTINGS.read_text(encoding='utf-8'))
-                except (OSError, ValueError):
-                    saved = {}
-                SETTINGS.write_text(json.dumps({**saved, 'gallery': str(folder)}, indent=2), encoding='utf-8')
+                save_settings(gallery=str(folder))
         LOG.info('gallery folder: %s', folder)
         return {'gallery': str(folder)}
 
@@ -595,6 +638,40 @@ class Studio:
         recycle([target, target.with_suffix('.json')])
         LOG.info('deleted %s (Recycle Bin)', name)
         return {'ok': True}
+
+    def models(self):
+        saved = load_settings().get('models', {})
+        return {'models': {key: dict(label=label, ready=bool(saved.get(family)) and (not fast or (SME and bool(saved[family].get('lora')))))
+                           for key, (label, family, fast, _) in MODELS.items()}, 'sme': SME,
+                'families': {family: dict(name=name, files=saved.get(family)) for family, (name, _) in FAMILIES.items()},
+                'engines': str(self.engines), 'engines_ready': all((self.engines / n).is_file() for n in ('sd-cli.exe', 'a16.exe'))}
+
+    def import_models(self, folder):
+        folder = Path(str(folder or '').strip().strip('"')).expanduser()
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ValueError('Choose a folder that holds model files.')
+        found = find_models(folder)
+        if not found:
+            names = ', '.join(name for _, files in FAMILIES.values() for name in files.values())
+            raise ValueError(f'No complete model in that folder (looked {IMPORT_DEPTH} folders down for: {names}).')
+        models = load_settings().get('models', {})
+        for family, roles in found.items():
+            # A later import without the add-on keeps the one already known.
+            if 'lora' not in roles and models.get(family, {}).get('lora'):
+                roles['lora'] = models[family]['lora']
+            models[family] = roles
+        save_settings(models=models)
+        LOG.info('imported from %s: %s', folder, ', '.join(found))
+        return {**self.models(), 'imported': [FAMILIES[family][0] for family in found]}
+
+    def forget_model(self, family):
+        if family not in FAMILIES:
+            raise ValueError('Unknown model.')
+        models = load_settings().get('models', {})
+        models.pop(family, None)
+        save_settings(models=models)
+        LOG.info('forgot %s (its files are kept)', family)
+        return self.models()
 
     def images(self):
         entries = []
@@ -631,9 +708,11 @@ class Handler(BaseHTTPRequestHandler):
         route = unquote(urlsplit(self.path).path)
         studio = self.server.studio
         if route == '/api/health':
-            return self.send_json({'service': 'nikunj-local-image-studio'})
+            return self.send_json({'service': 'local-image-studio'})
         if route == '/api/settings':
             return self.send_json({'gallery': str(studio.gallery), 'fixed': studio.fixed})
+        if route == '/api/models':
+            return self.send_json(studio.models())
         if route == '/api/state':
             studio.seen(parse_qs(urlsplit(self.path).query).get('page', [''])[0])
             return self.send_json({'job': studio.info(), 'images': studio.images()})
@@ -642,8 +721,6 @@ class Handler(BaseHTTPRequestHandler):
             path = ASSETS / static[route]
         elif route.startswith('/images/') and FILE_NAME.fullmatch(route[8:]):
             path = studio.gallery / route[8:]
-        elif route.startswith('/samples/') and route[9:] in SAMPLES:
-            path = studio.root.joinpath(*SAMPLES[route[9:]])
         else:
             return self.send_json({'error': 'File not found.'}, 404)
         try:
@@ -669,9 +746,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'ok': True})
             if self.path == '/api/settings':
                 return self.send_json(self.server.studio.set_gallery(payload.get('gallery')))
+            if self.path == '/api/import':
+                return self.send_json(self.server.studio.import_models(payload.get('folder')))
+            if self.path == '/api/forget':
+                return self.send_json(self.server.studio.forget_model(payload.get('family')))
             if self.path == '/api/choose-folder':
+                models = payload.get('purpose') == 'models'
                 try:
-                    chosen = choose_folder(self.server.studio.gallery)
+                    chosen = choose_folder(Path.home() / 'Documents' if models else self.server.studio.gallery,
+                                           'Folder with model files' if models else 'Folder for generated pictures')
                 except Exception as error:  # no Tk, or it failed: the path can still be typed
                     LOG.warning('folder picker failed: %r', error)
                     raise RuntimeError('The folder picker did not open; type the folder path instead.')
@@ -705,7 +788,9 @@ def main():
     threading.excepthook = lambda a: LOG.error('thread %s failed', a.thread.name if a.thread else '?',
                                                exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     parser = argparse.ArgumentParser()
-    parser.add_argument('--models', type=Path, default=models_folder())
+    parser.add_argument('--models', type=Path, default=Path.home() / 'Documents' / 'Models',
+                        help='where the first start looks for models to import (once)')
+    parser.add_argument('--engines', type=Path, default=engines_folder())
     parser.add_argument('--port', type=int, default=7868)
     parser.add_argument('--open', action='store_true')
     parser.add_argument('--gallery', type=Path, help='a folder for pictures, not saved as the setting (for tests)')
@@ -718,12 +803,12 @@ def main():
     except OSError:
         if args.open:
             with urlopen(f'{url}/api/health', timeout=2) as response:
-                if json.load(response).get('service') == 'nikunj-local-image-studio':
+                if json.load(response).get('service') == 'local-image-studio':
                     webbrowser.open(url)
                     return
         raise
     with server:
-        server.host, server.url, server.studio = host, url, Studio(args.models.resolve(), args.gallery)
+        server.host, server.url, server.studio = host, url, Studio(args.engines.resolve(), args.gallery, args.models)
         if args.open:
             threading.Timer(0.35, lambda: webbrowser.open(url)).start()
 

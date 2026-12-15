@@ -4,9 +4,10 @@ Lasting knowledge. What is going on right now is in [HANDOFF.md](HANDOFF.md).
 
 ## Overview
 
-Local Image Studio: a web app that makes and edits pictures on the owner's ASUS Zenbook A16 (Snapdragon X2 Elite Extreme, 18 cores,
-Adreno GPU, 48 GB, Windows 11 on ARM) with local models. The server serves one page at http://127.0.0.1:7868, runs the engines as
-child processes, and keeps a gallery. Models: Z-Image-Turbo, and Ideogram 4.6 dev (with a Fast option and photo editing).
+Local Image Studio: a desktop app that makes and edits pictures on Snapdragon X laptops (Windows 11 on ARM) with local models,
+built and tested on the owner's (Snapdragon X2 Elite Extreme, 18 cores, Adreno GPU, 48 GB). The app (Tauri) starts the server
+`studio.py`, which serves the page on 127.0.0.1, runs the engines as child processes, and keeps a gallery. It ships with its
+engines and a private Python; users import models (Settings, Import models), nothing is copied. Models: Z-Image-Turbo, and Ideogram 4.6 dev (with a Fast option and photo editing).
 FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
 
 ## Technology Stack
@@ -15,7 +16,12 @@ FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
 - The page: HTML, CSS and JavaScript without a framework; the brush editor is two canvases.
 - Engines: stable-diffusion.cpp's `sd-cli` (OpenCL on the Adreno; its DGL scripts for Ideogram), and `a16.exe ideogram run`
   from the a16 engine (CPU, SME and NEON) for Ideogram's transformer up to 1024 px.
-- Launcher: `Launcher.cs`, .NET Framework 4, runs `pythonw.exe studio.py --open` from the user's Python install (the browser way).
+- Engines: `engines\sd-cli.exe` (both models use the same build) and `engines\a16.exe`, beside `studio\` in the app
+  (`engines_folder()`, or `--engines`). a16 is built with `target-cpu=native` on an X2 and uses SME unconditionally, so the
+  studio uses it only when `IsProcessorFeaturePresent(70)` (SME) is true; otherwise Ideogram runs in sd-cli and Fast is refused.
+- Python: `desktop/bundle_python.py` copies the installed Python 3.14 ARM64 into the app's `python\` (interpreter, DLLs, the
+  standard library compiled into `python314.zip` without tests, Tk, pip and site-packages, and a `._pth` that isolates it), 23 MB.
+  The folder picker is Windows PowerShell's `FolderBrowserDialog` (no Tk needed).
 - Desktop app: `desktop/`, Tauri 2 (Rust) with WebView2. `src/main.rs` finds `studio/studio.py` beside the program (or this
   repository while developing) and Python, picks a free port, runs `pythonw studio.py --port P --parent <its pid>`, waits for
   `/api/health`, then points its window there. Closing the window kills the server; `--parent` makes the server end itself
@@ -29,15 +35,13 @@ FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
 |---|---|
 | `studio.py` | everything on the server: models table, request checks (`options`, `picture`), renders (`Studio`), routes (`Handler`), sd-cli scripts |
 | `assets/index.html`, `studio.css`, `studio.js` | the page: settings, time estimates, editor and brush, progress, gallery |
-| `Launcher.cs`, `Open Image Studio.exe` | the browser launcher and its build |
 | `desktop/` | the desktop app: `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/`, `src/main.rs`, `dist/index.html` (shown while starting), `icons/`, `package.ps1` |
 | `README.md` | how to start it and the folder layout |
 
-The models folder is `--models`, else `"models"` in `settings.json`, else this folder's parent when it holds the model folders,
-else `Documents\Models`:
-
-    Z-Image-Turbo/engine-opencl-arm64/sd-cli.exe, Z-Image-Turbo/weights/...
-    Ideogram-4.6-dev/engine/sd-cli.exe, a16.exe; Ideogram-4.6-dev/weights/...; Ideogram-4.6-dev/loras/ideogram-4.6-dmd2-2steps.safetensors
+Models are found by file name (`FAMILIES` and `FAST_LORA` in `studio.py`, any case, up to `IMPORT_DEPTH` = 4 folders down) in
+a folder the user imports (`POST /api/import`); `settings.json` keeps `"models": {family: {model, encoder, vae[, lora]}}`.
+`GET /api/models` says which are ready; the page greys out the rest. The first start with no `"models"` key imports from
+`--models` (default `Documents\Models`) once, so the owner's layout kept working.
 Pictures go to the gallery folder: `--gallery` (not saved; for tests), else `"gallery"` in `settings.json` (set on the page's
 Settings), else Windows' Pictures folder + `Generated Images`. Each picture has a .json of its settings. `settings.json` and
 `studio.log` sit beside `studio.py` and are not committed.
@@ -48,7 +52,7 @@ Settings), else Windows' Pictures folder + `Generated Images`. Each picture has 
 `params` and `uploads`; `Studio.start` checks that the files exist and starts one render thread. `GET /api/state?page=<id>` gives the
 job and gallery (the page polls every 0.8 s while busy, 2.4 s otherwise). `POST /api/cancel` kills the running engine.
 `POST /api/closed` is the page closing. `GET/POST /api/settings` reads or sets the gallery folder (checked by writing a file in
-it; refused during a render). `POST /api/choose-folder` opens Windows' folder picker (tkinter, in front). `POST /api/delete`
+it; refused during a render). `POST /api/choose-folder` opens Windows' folder picker (PowerShell, in front; `purpose: models` for import). `POST /api/delete`
 `{name}` moves a picture and its .json to the Recycle Bin (`SHFileOperationW` with undo). The page shows "has stopped" only after
 three missed answers in a row, and clears it when the server answers again.
 
@@ -103,9 +107,9 @@ plus 2 + 6 m for reading the photo). The sd-cli ones are in `speed` in `studio.j
 
 ## Development Commands
 
-    python studio.py --port 7871          # a test copy beside the owner's
+    python studio.py --port 7871 --gallery <scratch> --engines <app>\engines   # a test copy beside the owner's
     python -c "import ast; ast.parse(open('studio.py', encoding='utf-8').read())"
-    C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe -out:"Open Image Studio.exe" Launcher.cs
+    powershell -File desktop\package.ps1 [-Engines <folder>] [-Zip <file>]   # install the app; -Zip for a release
 
 There are no automated tests; test in the browser (the built-in browser pane works) and check the saved pictures.
 
@@ -122,8 +126,8 @@ There are no automated tests; test in the browser (the built-in browser pane wor
 
 ## Known Issues and Pitfalls
 
-- `/samples/turbo` gives 404: its picture is missing from `Z-Image-Turbo` (the page shows "Your generated image will appear here").
-- Rebuilding the launcher gives the same size, not the same bytes, as the committed one (build stamps, not checked).
+- Not tried on a Snapdragon X1 (sd-cli's OpenCL on its Adreno, the no-SME path) or on any other laptop.
+- Making a16 portable (detect SME and SVE at run time, build for a common target) would let X1 laptops use it; not done.
 - The estimates for sd-cli decoding with direct convolution (Ideogram above 1024, Z-Image above 1024) are scaled, not measured.
 - A browser keeps a background tab's timers to about one a minute, or freezes it; the 600 s rule allows for that.
 - `studio.log` (beside `studio.py`, not committed) records starts, renders, failures, pages opening and closing, and why the
