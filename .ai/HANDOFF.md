@@ -12,6 +12,12 @@ gallery. It is in this private repository since 2026-12-15; the folder in the mo
 
 ## Recently Completed
 
+- 2026-12-15: the owner's studio stopped after a photo edit (the edit itself was saved). No crash in Windows' logs, no log of its
+  own then, and the same steps did not stop it again here, so the cause is not known for certain. Likely: the page was left (for
+  example a photo dropped on it, which Chrome opens in the tab), and the server stopped 10 s later. Now: dropped photos go to the
+  editor, the server waits 60 s after the last page closes and 600 s for a silent one, the page says plainly that the studio has
+  stopped and how to start it, and `studio.log` records why it stopped.
+
 - 2026-12-15, later: a16 stays loaded between Ideogram renders (`a16 ideogram serve`, a16 `638f127`) and ends itself after 2 idle
   minutes; a16's image products are another 4 to 5 % faster (NEON). Measured in the app: Fast at 1024 in 40 to 42 s; 8 steps at 1024
   in 107 s with the same pixels as that morning's 111 s render, on a laptop hot from an hour of tests (the steps were slower

@@ -237,7 +237,7 @@ async function poll() {
     renderState(state.job);
     updateGallery(state.images);
   } catch (error) {
-    showError('Cannot reach Local Image Studio. Reopen it from the Models folder.');
+    showError('Local Image Studio has stopped (it stops a minute after its last tab closes). Start it again with “Open Image Studio” in the Models folder; your pictures are saved.');
   } finally {
     setTimeout(poll, busy ? 800 : 2400);
   }
@@ -300,6 +300,15 @@ byId('edit-this').onclick = () => {
   byId('prompt').focus();
 };
 byId('show-photo').onclick = () => showView('editor');
+// A photo dropped anywhere on the page goes to the editor (otherwise the browser would leave the studio to show it).
+addEventListener('dragover', (event) => { event.preventDefault(); });
+addEventListener('drop', (event) => {
+  event.preventDefault();
+  const file = [...(event.dataTransfer?.files || [])].find((f) => /^image\/(png|jpeg)$/.test(f.type));
+  if (!file) { showError('Drop a PNG or JPEG photo to edit it.'); return; }
+  if (busy) { showError('Wait for the render to finish, then drop the photo again.'); return; }
+  openPhoto(URL.createObjectURL(file));
+});
 byId('erase').onclick = () => { erasing = !erasing; byId('erase').setAttribute('aria-pressed', String(erasing)); };
 byId('clear').onclick = () => {
   const canvas = byId('mask-canvas');

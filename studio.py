@@ -4,6 +4,8 @@ import hashlib
 import os
 import shutil
 import json
+import logging
+import logging.handlers
 import mimetypes
 import re
 import secrets
@@ -89,14 +91,16 @@ fn main() {
 }
 '''
 MAX_UPLOAD = 25 << 20
+# The studio runs without a console (pythonw), so what it does goes to studio.log beside it (at most about 2 MB).
+LOG = logging.getLogger('studio')
 # a16 keeps Ideogram loaded between renders (`a16 ideogram serve`), and ends itself after this many seconds without one,
 # which frees its memory (about 9 GB). The studio starts a new one a little before that.
 KEEP_LOADED = 120
 # The server stops by itself when no studio page is open: a page closing says so, and a page not heard from for
-# PAGE_GONE seconds counts as closed (a tab in the background still checks in about once a minute). It waits
-# CLOSE_GRACE seconds first, so a reload does not stop it, START_GRACE when no page has opened yet, and never stops
-# during a render: the picture is finished and saved first.
-PAGE_GONE, CLOSE_GRACE, START_GRACE = 150, 10, 120
+# PAGE_GONE seconds counts as closed (a background tab checks in about once a minute, but a browser may freeze it for
+# longer). It waits CLOSE_GRACE seconds first, so that a reload or going back to the page does not stop it, START_GRACE
+# when no page has opened yet, and never stops during a render: the picture is finished and saved first.
+PAGE_GONE, CLOSE_GRACE, START_GRACE = 600, 60, 120
 PAGE_ID = re.compile(r'[A-Za-z0-9]{8,40}\Z')
 SIZES = (512, 768, 1024, 2048)
 RATIOS = {'1:1': (1, 1), '4:3': (4, 3), '3:4': (3, 4), '3:2': (3, 2),
@@ -239,7 +243,10 @@ class Studio:
         with self.lock:
             if closing:
                 self.pages.pop(page, None)
+                LOG.info('page %s closed; %d open', page[:6], len(self.pages))
             else:
+                if page not in self.pages:
+                    LOG.info('page %s opened', page[:6])
                 self.pages[page] = time.monotonic()
             if not self.pages:
                 self.empty_since = time.monotonic()
@@ -251,6 +258,7 @@ class Studio:
             for page, last in list(self.pages.items()):
                 if now - last > PAGE_GONE:
                     del self.pages[page]
+                    LOG.info('page %s silent for %d s; %d open', page[:6], now - last, len(self.pages))
                     if not self.pages:
                         self.empty_since = now
             running = self.job and self.job['state'] == 'running'
@@ -440,6 +448,8 @@ class Studio:
         record = target.with_suffix('.json.tmp')
         output = deque(maxlen=12)
         result = {}
+        LOG.info('render %s: %s %dx%d, %d steps, %s', job_id[:8], params['model'], params['width'], params['height'],
+                 params['steps'], params.get('edit', 'new picture'))
         try:
             if uses_a16(params):
                 finished = self.render_a16(paths, params, image, output, uploads)
@@ -462,7 +472,11 @@ class Studio:
                 image.replace(target)
                 result = dict(state='done', phase='Saved', image=f'/images/{filename}')
         except (OSError, RuntimeError) as error:
+            LOG.warning('render %s failed: %s; last engine lines: %s', job_id[:8], error, ' | '.join(output))
             result = dict(state='error', phase='Render failed', error=str(error))
+        except Exception as error:
+            LOG.exception('render %s failed', job_id[:8])
+            result = dict(state='error', phase='Render failed', error=f'The studio failed: {error}')
         finally:
             for scratch in (image, prompt_file, record):
                 try:
@@ -472,6 +486,7 @@ class Studio:
             with self.lock:
                 self.process = None
                 self.job.update(result or dict(state='cancelled', phase='Cancelled'), finished=time.monotonic())
+                LOG.info('render %s: %s', job_id[:8], self.job['state'])
 
     def cancel(self):
         with self.lock:
@@ -555,6 +570,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'ok': True})
             self.send_json({'error': 'Unknown action.'}, 404)
         except (ValueError, UnicodeError) as error:
+            LOG.info('refused %s: %s', self.path, error)
             self.send_json({'error': str(error)}, 400)
         except RuntimeError as error:
             self.send_json({'error': str(error)}, 409)
@@ -571,6 +587,10 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(threadName)s %(message)s', handlers=[
+        logging.handlers.RotatingFileHandler(HERE / 'studio.log', maxBytes=1 << 20, backupCount=1, encoding='utf-8')])
+    threading.excepthook = lambda a: LOG.error('thread %s failed', a.thread.name if a.thread else '?',
+                                               exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     parser = argparse.ArgumentParser()
     parser.add_argument('--models', type=Path, default=HERE.parent)
     parser.add_argument('--port', type=int, default=7868)
@@ -595,12 +615,15 @@ def main():
         def watch():
             while not server.studio.unused():
                 time.sleep(2)
+            LOG.info('stopping: no studio page open (pages closed or silent for %d s)', PAGE_GONE)
             server.shutdown()
         threading.Thread(target=watch, daemon=True).start()
+        LOG.info('studio started at %s (pid %d)', url, os.getpid())
         try:
             server.serve_forever()
         finally:
             server.studio.cancel()
+            LOG.info('studio stopped')
 
 
 if __name__ == '__main__':

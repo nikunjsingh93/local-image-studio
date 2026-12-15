@@ -65,8 +65,9 @@ keep the user's prompt). The page sends the photo as PNG at most 2048 px on its 
 JPEG header and takes the picture's aspect from it, sides rounded to 64.
 
 **Shutting down.** Each page has a random id. The server tracks the pages that polled; a page closing sends `/api/closed`
-(`sendBeacon` on `pagehide`), and a page not heard from for 150 s counts as closed. With no page left for 10 s (120 s after
-start, before any page), and no render running, the server stops. A render is always finished and saved first. `Server` sets
+(`sendBeacon` on `pagehide`), and a page not heard from for 600 s counts as closed (a browser may freeze a background tab).
+With no page left for 60 s (120 s after start, before any page), and no render running, the server stops. A photo dropped on
+the page goes to the editor; without that, Chrome would leave the studio to show the file, which counts as closing it. A render is always finished and saved first. `Server` sets
 `SO_EXCLUSIVEADDRUSE`: without it, Windows let several copies bind port 7868 and answer in turn.
 
 ## Measured times (on AC power, nothing else running)
@@ -111,4 +112,6 @@ There are no automated tests; test in the browser (the built-in browser pane wor
 - `/samples/turbo` gives 404: its picture is missing from `Z-Image-Turbo` (the page shows "Your generated image will appear here").
 - Rebuilding the launcher gives the same size, not the same bytes, as the committed one (build stamps, not checked).
 - The estimates for sd-cli decoding with direct convolution (Ideogram above 1024, Z-Image above 1024) are scaled, not measured.
-- A browser keeps a background tab's timers to about one a minute; the 150 s rule allows for that.
+- A browser keeps a background tab's timers to about one a minute, or freezes it; the 600 s rule allows for that.
+- `studio.log` (beside `studio.py`, not committed) records starts, renders, failures, pages opening and closing, and why the
+  server stopped. Read it first when the studio "crashed".
