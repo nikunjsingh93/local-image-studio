@@ -11,7 +11,7 @@
   <header class="topbar">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">✦</span> Local Image Studio</a>
     <nav aria-label="Studio navigation"><a href="#create">Create</a><a href="#gallery">Gallery</a></nav>
-    <div class="top-actions"><span class="local"><i></i> On this device</span><button id="theme" type="button" aria-pressed="true">Dark mode</button></div>
+    <div class="top-actions"><span class="local"><i></i> On this device</span><button id="open-prefs" type="button">Settings</button><button id="theme" type="button" aria-pressed="true">Dark mode</button></div>
   </header>
   <main id="create">
     <div class="intro"><h1>Create an image</h1><p>Choose a local model and describe what you want to make.</p></div>
@@ -47,12 +47,22 @@
         <p id="error" class="error" role="alert" hidden></p>
       </form>
       <section class="panel preview" aria-label="Image preview">
-        <div class="preview-head"><div><h2>Preview</h2><p id="caption">Z-Image-Turbo · 1024 × 1024</p></div><div><button id="show-photo" type="button" hidden>Back to photo</button> <button id="edit-this" type="button" hidden>Edit this image</button> <button id="reuse" type="button" hidden>Use settings</button> <a id="download" class="button" href="/samples/turbo" download="z-image-turbo.png">Download</a></div></div>
+        <div class="preview-head"><div><h2>Preview</h2><p id="caption">Z-Image-Turbo · 1024 × 1024</p></div><div><button id="show-photo" type="button" hidden>Back to photo</button> <button id="edit-this" type="button" hidden>Edit this image</button> <button id="reuse" type="button" hidden>Use settings</button> <a id="download" class="button" href="/samples/turbo" download="z-image-turbo.png">Download</a> <button id="delete-shown" class="danger" type="button" hidden>Delete</button></div></div>
         <div class="image-stage"><img id="image" src="/samples/turbo" alt="A red fox in a misty forest, generated locally"><p id="empty" hidden>Your generated image will appear here.</p><div id="editor" class="editor" hidden><canvas id="photo-canvas"></canvas><canvas id="mask-canvas" aria-label="Paint over the parts to change"></canvas></div></div>
         <div class="progress" id="progress" hidden><progress id="bar" max="1"></progress><span id="status" role="status"></span></div>
       </section>
     </div>
-    <section id="gallery" class="gallery-section"><div class="gallery-head"><h2>Gallery</h2><p>Saved on this laptop</p></div><div id="images" class="gallery"></div></section>
+    <section id="gallery" class="gallery-section"><div class="gallery-head"><h2>Gallery</h2><p id="gallery-folder">Saved on this laptop</p></div><div id="images" class="gallery"></div></section>
   </main>
+  <dialog id="prefs" aria-labelledby="prefs-title">
+    <form method="dialog" id="prefs-form">
+      <h2 id="prefs-title">Settings</h2>
+      <label for="gallery-path">Folder for generated pictures</label>
+      <div class="seed"><input id="gallery-path" type="text" spellcheck="false" required><button id="choose-folder" type="button">Choose…</button></div>
+      <p class="hint">New pictures are saved here, and the gallery shows this folder. Pictures already saved stay where they are.</p>
+      <p id="prefs-error" class="error" role="alert" hidden></p>
+      <div class="actions"><button id="save-prefs" class="primary" type="submit" value="save">Save</button><button type="submit" value="cancel" formnovalidate>Cancel</button></div>
+    </form>
+  </dialog>
 </body>
 </html>

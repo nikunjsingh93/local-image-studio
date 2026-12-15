@@ -23,6 +23,9 @@ Before making changes:
 
 - No dependencies: Python's standard library only on the server, plain HTML, CSS and JavaScript on the page (no build step, no
   framework, no files from the internet). The launcher is .NET Framework 4, built with the `csc.exe` that comes with Windows.
+  The one exception is the desktop app in `desktop/` (Tauri 2 and its single-instance plugin, Rust crates); it only starts
+  `studio.py` and shows the page, so the studio itself keeps working without it.
+- Test with a gallery of your own (`--gallery <scratch folder>`), never the owner's: test pictures in it are seen as theirs.
 - The models, `sd-cli` and `a16.exe` are not in this repository. They live in the models folder beside this one (see `.ai/PROJECT.md`).
   Never commit model files, engines or generated pictures.
 - The page only talks to its own server on 127.0.0.1. Keep the server's checks: the Host and Origin headers, JSON only, size limits,

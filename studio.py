@@ -1,5 +1,6 @@
 import argparse
 import base64
+import ctypes
 import hashlib
 import os
 import shutil
@@ -106,6 +107,62 @@ SIZES = (512, 768, 1024, 2048)
 RATIOS = {'1:1': (1, 1), '4:3': (4, 3), '3:4': (3, 4), '3:2': (3, 2),
           '2:3': (2, 3), '16:9': (16, 9), '9:16': (9, 16)}
 FILE_NAME = re.compile(r'[A-Za-z0-9_-]+\.png\Z')
+# The owner's choices (the gallery folder), beside studio.py; not committed.
+SETTINGS = HERE / 'settings.json'
+
+
+def pictures_folder():
+    # Windows' Pictures folder (wherever the owner moved it), else ~/Pictures.
+    try:
+        path = ctypes.c_wchar_p()
+        guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID('33E28130-4E1E-4676-835A-98395C3BC3BB').bytes_le)
+        if ctypes.windll.shell32.SHGetKnownFolderPath(guid, 0, None, ctypes.byref(path)) == 0:
+            folder = Path(path.value)
+            ctypes.windll.ole32.CoTaskMemFree(path)
+            return folder
+    except (AttributeError, OSError):
+        pass
+    return Path.home() / 'Pictures'
+
+
+def recycle(paths):
+    # To the Recycle Bin, so a deleted picture can be restored (SHFileOperation, FO_DELETE with FOF_ALLOWUNDO).
+    class Op(ctypes.Structure):
+        _fields_ = [('hwnd', ctypes.c_void_p), ('func', ctypes.c_uint), ('src', ctypes.c_wchar_p), ('dst', ctypes.c_wchar_p),
+                    ('flags', ctypes.c_ushort), ('aborted', ctypes.c_int), ('maps', ctypes.c_void_p), ('title', ctypes.c_wchar_p)]
+    files = [str(path) for path in paths if path.exists()]
+    if not files:
+        return
+    op = Op(None, 3, '\0'.join(files) + '\0', None, 0x40 | 0x10 | 0x400 | 0x4, 0, None, None)
+    if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.aborted:
+        raise OSError('Windows could not move the picture to the Recycle Bin.')
+
+
+def models_folder():
+    # The folder holding the model folders: settings.json's "models", else the folder around the studio (the working copy
+    # lives in Models), else Documents\Models (the desktop app lives in its own folder).
+    try:
+        saved = json.loads(SETTINGS.read_text(encoding='utf-8')).get('models')
+    except (OSError, ValueError):
+        saved = None
+    if saved:
+        return Path(saved)
+    if any((HERE.parent / spec[1]).is_dir() for spec in MODELS.values()):
+        return HERE.parent
+    return Path.home() / 'Documents' / 'Models'
+
+
+def choose_folder(start):
+    # Windows' folder picker, in front of the studio.
+    import tkinter
+    from tkinter import filedialog
+    root = tkinter.Tk()
+    root.withdraw()
+    root.attributes('-topmost', True)
+    try:
+        return filedialog.askdirectory(parent=root, initialdir=str(start), title='Folder for generated pictures', mustexist=False)
+    finally:
+        root.destroy()
 PROGRESS = re.compile(r'(?:\|\s*|^step )(\d+)/(\d+)')
 LINE_END = re.compile(rb'\r|\n|\x1b\[K')
 SAMPLES = {
@@ -225,10 +282,16 @@ def options(payload):
 
 
 class Studio:
-    def __init__(self, root):
+    def __init__(self, root, gallery=None):
         self.root = root
-        self.gallery = root / 'Generated Images'
-        self.gallery.mkdir(exist_ok=True)
+        # A gallery given on the command line (tests) is used but not saved.
+        self.fixed = gallery is not None
+        try:
+            saved = json.loads(SETTINGS.read_text(encoding='utf-8')).get('gallery')
+        except (OSError, ValueError):
+            saved = None
+        self.gallery = Path(gallery or saved or pictures_folder() / 'Generated Images')
+        self.gallery.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.job = None
         self.process = None
@@ -496,6 +559,43 @@ class Studio:
                 if self.process and self.process.poll() is None:
                     self.process.kill()
 
+    def set_gallery(self, folder):
+        folder = Path(str(folder or '').strip().strip('"')).expanduser()
+        if not folder.is_absolute():
+            raise ValueError('Choose a full folder path, like C:\\Users\\you\\Pictures\\Generated Images.')
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            probe = folder / '.studio-write-test'
+            probe.write_bytes(b'')
+            probe.unlink()
+        except OSError as error:
+            raise ValueError(f'The studio cannot save pictures there: {error.strerror or error}.')
+        with self.lock:
+            if self.job and self.job['state'] == 'running':
+                raise RuntimeError('Change the folder when the render has finished.')
+            self.gallery = folder
+            if not self.fixed:
+                try:
+                    saved = json.loads(SETTINGS.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    saved = {}
+                SETTINGS.write_text(json.dumps({**saved, 'gallery': str(folder)}, indent=2), encoding='utf-8')
+        LOG.info('gallery folder: %s', folder)
+        return {'gallery': str(folder)}
+
+    def delete(self, name):
+        if not isinstance(name, str) or not FILE_NAME.fullmatch(name):
+            raise ValueError('Unknown picture.')
+        with self.lock:
+            if self.job and self.job['state'] == 'running' and self.job.get('image', '').endswith(name):
+                raise RuntimeError('That picture is being made.')
+            target = self.gallery / name
+        if not target.is_file():
+            raise ValueError('That picture is already gone.')
+        recycle([target, target.with_suffix('.json')])
+        LOG.info('deleted %s (Recycle Bin)', name)
+        return {'ok': True}
+
     def images(self):
         entries = []
         paths = sorted(self.gallery.glob('*.png'), key=lambda path: path.stat().st_mtime, reverse=True)
@@ -532,6 +632,8 @@ class Handler(BaseHTTPRequestHandler):
         studio = self.server.studio
         if route == '/api/health':
             return self.send_json({'service': 'nikunj-local-image-studio'})
+        if route == '/api/settings':
+            return self.send_json({'gallery': str(studio.gallery), 'fixed': studio.fixed})
         if route == '/api/state':
             studio.seen(parse_qs(urlsplit(self.path).query).get('page', [''])[0])
             return self.send_json({'job': studio.info(), 'images': studio.images()})
@@ -565,6 +667,17 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/closed':
                 self.server.studio.seen(payload.get('page'), closing=True)
                 return self.send_json({'ok': True})
+            if self.path == '/api/settings':
+                return self.send_json(self.server.studio.set_gallery(payload.get('gallery')))
+            if self.path == '/api/choose-folder':
+                try:
+                    chosen = choose_folder(self.server.studio.gallery)
+                except Exception as error:  # no Tk, or it failed: the path can still be typed
+                    LOG.warning('folder picker failed: %r', error)
+                    raise RuntimeError('The folder picker did not open; type the folder path instead.')
+                return self.send_json({'gallery': str(Path(chosen)) if chosen else None})
+            if self.path == '/api/delete':
+                return self.send_json(self.server.studio.delete(payload.get('name')))
             if self.path == '/api/cancel':
                 self.server.studio.cancel()
                 return self.send_json({'ok': True})
@@ -592,9 +705,11 @@ def main():
     threading.excepthook = lambda a: LOG.error('thread %s failed', a.thread.name if a.thread else '?',
                                                exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     parser = argparse.ArgumentParser()
-    parser.add_argument('--models', type=Path, default=HERE.parent)
+    parser.add_argument('--models', type=Path, default=models_folder())
     parser.add_argument('--port', type=int, default=7868)
     parser.add_argument('--open', action='store_true')
+    parser.add_argument('--gallery', type=Path, help='a folder for pictures, not saved as the setting (for tests)')
+    parser.add_argument('--parent', type=int, help='the desktop app\'s process: the studio ends with it, not with its pages')
     args = parser.parse_args()
     host = f'127.0.0.1:{args.port}'
     url = f'http://{host}'
@@ -608,11 +723,20 @@ def main():
                     return
         raise
     with server:
-        server.host, server.url, server.studio = host, url, Studio(args.models.resolve())
+        server.host, server.url, server.studio = host, url, Studio(args.models.resolve(), args.gallery)
         if args.open:
             threading.Timer(0.35, lambda: webbrowser.open(url)).start()
 
         def watch():
+            if args.parent:
+                # SYNCHRONIZE access, then wait for the app to end, however it ends.
+                handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, args.parent)
+                if handle:
+                    ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+                LOG.info('stopping: the desktop app ended')
+                server.studio.cancel()
+                server.shutdown()
+                return
             while not server.studio.unused():
                 time.sleep(2)
             LOG.info('stopping: no studio page open (pages closed or silent for %d s)', PAGE_GONE)

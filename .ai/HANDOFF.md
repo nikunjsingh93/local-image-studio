@@ -12,6 +12,14 @@ gallery. It is in this private repository since 2026-12-15; the folder in the mo
 
 ## Recently Completed
 
+- 2026-12-15, afternoon: a desktop app (`desktop/`, Tauri 2), installed with `package.ps1` into `Documents\Apps\Local Image Studio`
+  (program 3 MB, `studio\`, `webview\`). The gallery moved to `Pictures\Generated Images`, with a Settings dialog to change the
+  folder and delete buttons (Recycle Bin). Checked: the app starts its server in under a second and shows the page; closing the
+  window ends the server; killing the app ends it too (`--parent`, 0.3 s); settings and delete in the page (a scratch gallery).
+  The owner's studio had shown "Cannot reach" mid-render once more, on code from before the log; not reproduced (459 status checks
+  during a render, none failed). One missed check showed that message for good; it now needs three, and clears.
+  Mistake to avoid: test renders went into the owner's gallery, and they took them for broken edits; use `--gallery`.
+
 - 2026-12-15: the owner's studio stopped after a photo edit (the edit itself was saved). No crash in Windows' logs, no log of its
   own then, and the same steps did not stop it again here, so the cause is not known for certain. Likely: the page was left (for
   example a photo dropped on it, which Chrome opens in the tab), and the server stopped 10 s later. Now: dropped photos go to the

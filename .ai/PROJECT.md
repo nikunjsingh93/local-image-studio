@@ -15,7 +15,13 @@ FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
 - The page: HTML, CSS and JavaScript without a framework; the brush editor is two canvases.
 - Engines: stable-diffusion.cpp's `sd-cli` (OpenCL on the Adreno; its DGL scripts for Ideogram), and `a16.exe ideogram run`
   from the a16 engine (CPU, SME and NEON) for Ideogram's transformer up to 1024 px.
-- Launcher: `Launcher.cs`, .NET Framework 4, runs `pythonw.exe studio.py --open` from the user's Python install.
+- Launcher: `Launcher.cs`, .NET Framework 4, runs `pythonw.exe studio.py --open` from the user's Python install (the browser way).
+- Desktop app: `desktop/`, Tauri 2 (Rust) with WebView2. `src/main.rs` finds `studio/studio.py` beside the program (or this
+  repository while developing) and Python, picks a free port, runs `pythonw studio.py --port P --parent <its pid>`, waits for
+  `/api/health`, then points its window there. Closing the window kills the server; `--parent` makes the server end itself
+  (cancelling a render) when the app ends any other way. One copy (single-instance plugin). WebView2's data goes to `webview\`
+  beside the program. `package.ps1` builds it and copies the program, `studio.py` and `assets\` into the app folder (default
+  `Documents\Apps\Local Image Studio`): after changing `studio.py` or `assets/`, run it again, or the installed app keeps the old copy.
 
 ## Project Structure
 
@@ -23,21 +29,28 @@ FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
 |---|---|
 | `studio.py` | everything on the server: models table, request checks (`options`, `picture`), renders (`Studio`), routes (`Handler`), sd-cli scripts |
 | `assets/index.html`, `studio.css`, `studio.js` | the page: settings, time estimates, editor and brush, progress, gallery |
-| `Launcher.cs`, `Open Image Studio.exe` | the launcher and its build |
+| `Launcher.cs`, `Open Image Studio.exe` | the browser launcher and its build |
+| `desktop/` | the desktop app: `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/`, `src/main.rs`, `dist/index.html` (shown while starting), `icons/`, `package.ps1` |
 | `README.md` | how to start it and the folder layout |
 
-The studio lives in the models folder, which is `--models` (default: this folder's parent):
+The models folder is `--models`, else `"models"` in `settings.json`, else this folder's parent when it holds the model folders,
+else `Documents\Models`:
 
     Z-Image-Turbo/engine-opencl-arm64/sd-cli.exe, Z-Image-Turbo/weights/...
     Ideogram-4.6-dev/engine/sd-cli.exe, a16.exe; Ideogram-4.6-dev/weights/...; Ideogram-4.6-dev/loras/ideogram-4.6-dmd2-2steps.safetensors
-    Generated Images/   pictures, each with a .json of its settings
+Pictures go to the gallery folder: `--gallery` (not saved; for tests), else `"gallery"` in `settings.json` (set on the page's
+Settings), else Windows' Pictures folder + `Generated Images`. Each picture has a .json of its settings. `settings.json` and
+`studio.log` sit beside `studio.py` and are not committed.
 
 ## Architecture
 
 **Requests.** `POST /api/generate` (JSON; up to 80 MB for photo uploads, 32 KB otherwise) → `options()` checks every field and returns
 `params` and `uploads`; `Studio.start` checks that the files exist and starts one render thread. `GET /api/state?page=<id>` gives the
 job and gallery (the page polls every 0.8 s while busy, 2.4 s otherwise). `POST /api/cancel` kills the running engine.
-`POST /api/closed` is the page closing.
+`POST /api/closed` is the page closing. `GET/POST /api/settings` reads or sets the gallery folder (checked by writing a file in
+it; refused during a render). `POST /api/choose-folder` opens Windows' folder picker (tkinter, in front). `POST /api/delete`
+`{name}` moves a picture and its .json to the Recycle Bin (`SHFileOperationW` with undo). The page shows "has stopped" only after
+three missed answers in a row, and clears it when the server answers again.
 
 **Z-Image-Turbo** (`render_sd`): one `sd-cli` run, everything on the GPU, `--conv-direct auto,vae=on`, VAE tiling of 512 from 768 px.
 

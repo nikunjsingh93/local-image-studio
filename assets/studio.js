@@ -18,7 +18,8 @@ const photoLimit = 2048;
 const sample = 'A candid 35mm wildlife photograph of a red fox at the edge of a misty pine forest. Soft sunrise light, damp fur, muted natural colors, documentary photography.';
 // This page's name for the server, which stops once no page of the studio is open.
 const page = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
-let currentSettings, displayedJob, imageList = '', busy = false, posting = false;
+let currentSettings, displayedJob, imageList = null, busy = false, posting = false, failures = 0, shownName = null;
+const stoppedMessage = 'Local Image Studio has stopped. Start it again with “Open Image Studio”; your pictures are saved.';
 
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : {
@@ -83,6 +84,8 @@ function preview(url, settings, name) {
   byId('download').hidden = false;
   byId('reuse').hidden = !settings;
   byId('edit-this').hidden = false;
+  shownName = url.startsWith('/images/') ? name : null;
+  byId('delete-shown').hidden = !shownName;
   showView('result');
 }
 
@@ -190,6 +193,14 @@ function updateGallery(images) {
   if (imageList === key) return;
   imageList = key;
   const cards = images.map((entry) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'tile-wrap';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'remove';
+    remove.textContent = '✕';
+    remove.title = remove.ariaLabel = 'Delete this picture';
+    remove.onclick = () => deletePicture(entry.name);
     const card = document.createElement('button');
     card.type = 'button';
     card.className = 'tile';
@@ -204,7 +215,8 @@ function updateGallery(images) {
       preview(entry.url, entry.settings, entry.name);
       byId('create').scrollIntoView({behavior: 'smooth'});
     };
-    return card;
+    wrap.append(card, remove);
+    return wrap;
   });
   byId('images').replaceChildren(...cards);
 }
@@ -236,8 +248,11 @@ async function poll() {
     const state = await api(`/api/state?page=${page}`);
     renderState(state.job);
     updateGallery(state.images);
+    failures = 0;
+    if (byId('error').textContent === stoppedMessage) showError();
   } catch (error) {
-    showError('Local Image Studio has stopped (it stops a minute after its last tab closes). Start it again with “Open Image Studio” in the Models folder; your pictures are saved.');
+    // One missed answer is not a stopped studio (it can be busy for a moment); three in a row are.
+    if (++failures >= 3) showError(stoppedMessage);
   } finally {
     setTimeout(poll, busy ? 800 : 2400);
   }
@@ -300,6 +315,58 @@ byId('edit-this').onclick = () => {
   byId('prompt').focus();
 };
 byId('show-photo').onclick = () => showView('editor');
+
+async function deletePicture(name) {
+  if (!confirm('Delete this picture? It goes to the Recycle Bin, so you can restore it from there.')) return;
+  try {
+    await api('/api/delete', {name});
+    if (shownName === name) {
+      shownName = null;
+      byId('image').hidden = true;
+      byId('empty').hidden = false;
+      for (const id of ['download', 'delete-shown', 'reuse', 'edit-this']) byId(id).hidden = true;
+      byId('caption').textContent = 'Deleted';
+    }
+    imageList = null;
+  } catch (error) {
+    showError(error.message);
+  }
+}
+byId('delete-shown').onclick = () => shownName && deletePicture(shownName);
+
+async function loadFolder() {
+  const prefs = await api('/api/settings');
+  byId('gallery-folder').textContent = `Saved in ${prefs.gallery}`;
+  return prefs;
+}
+byId('open-prefs').onclick = async () => {
+  byId('prefs-error').hidden = true;
+  try { byId('gallery-path').value = (await loadFolder()).gallery; } catch (error) { showError(error.message); return; }
+  byId('prefs').showModal();
+};
+byId('choose-folder').onclick = async () => {
+  try {
+    const chosen = await api('/api/choose-folder', {});
+    if (chosen.gallery) byId('gallery-path').value = chosen.gallery;
+  } catch (error) {
+    byId('prefs-error').hidden = false;
+    byId('prefs-error').textContent = error.message;
+  }
+};
+byId('prefs-form').addEventListener('submit', async (event) => {
+  if (event.submitter?.value !== 'save') return;
+  event.preventDefault();
+  try {
+    await api('/api/settings', {gallery: byId('gallery-path').value});
+    await loadFolder();
+    imageList = null;
+    byId('prefs').close();
+  } catch (error) {
+    byId('prefs-error').hidden = false;
+    byId('prefs-error').textContent = error.message;
+  }
+});
+loadFolder().catch(() => {});
 // A photo dropped anywhere on the page goes to the editor (otherwise the browser would leave the studio to show it).
 addEventListener('dragover', (event) => { event.preventDefault(); });
 addEventListener('drop', (event) => {

@@ -13,15 +13,27 @@ It serves a page at http://127.0.0.1:7868 and stops by itself about 10 s after i
 
 ## Start
 
-Double-click `Open Image Studio.exe` (it runs `pythonw.exe studio.py --open` with Python 3.14 arm64), or:
+**Desktop app** (its own window, no browser): `Local Image Studio.exe` in `Documents\Apps\Local Image Studio`. That folder holds
+everything the app needs: the program, `studio\` (this repository's `studio.py` and `assets\`, plus its `settings.json` and
+`studio.log`) and `webview\` (WebView2's cache). It starts the server on a free port, and closing the window ends it and any
+render. Opening it twice brings the open window forward. Build and install it, or update it after a change here:
 
-    python studio.py [--port 7868] [--models <folder>] [--open]
+    powershell -File desktop\package.ps1 [-Destination <folder>]
 
-Pictures are saved in `<models folder>/Generated Images`, each with a `.json` of its settings.
+It needs Rust (cargo) to build; to run, Windows' WebView2 (part of Windows 11) and Python 3.14 arm64 (or a `python` folder
+beside the program).
+
+**In a browser:** double-click `Open Image Studio.exe` (it runs `pythonw.exe studio.py --open` with Python 3.14 arm64), or:
+
+    python studio.py [--port 7868] [--models <folder>] [--gallery <folder>] [--open]
+
+Pictures are saved in `Pictures\Generated Images`, each with a `.json` of its settings; **Settings** on the page changes the
+folder (kept in `settings.json` beside `studio.py`). The ✕ on a picture, or **Delete** above it, moves it to the Recycle Bin.
 
 ## Folder layout it expects
 
-The app lives in the models folder (its parent is the default `--models`). Model files are not in this repository.
+The models folder is `--models`, else `"models"` in `settings.json`, else this folder's parent if it holds the model folders (the
+working copy lives there), else `Documents\Models`. Model files are not in this repository.
 
     Z-Image-Turbo/engine-opencl-arm64/sd-cli.exe
     Z-Image-Turbo/weights/z_image_turbo-Q4_K.gguf, Qwen3-4B-Instruct-2507-Q4_K_M.gguf, ae.safetensors
@@ -35,7 +47,8 @@ The app lives in the models folder (its parent is the default `--models`). Model
 |---|---|
 | `studio.py` | the server: settings, renders (one at a time), the gallery, sd-cli scripts (DGL) |
 | `assets/` | the page: `index.html`, `studio.css`, `studio.js` (estimates, the editor and brush) |
-| `Open Image Studio.exe`, `Launcher.cs` | the launcher and its source (C#, .NET Framework 4) |
+| `Open Image Studio.exe`, `Launcher.cs` | the browser launcher and its source (C#, .NET Framework 4) |
+| `desktop/` | the desktop app (Tauri 2): `src/main.rs`, `tauri.conf.json`, the icon, the starting page, `package.ps1` |
 
 To rebuild the launcher (the .NET Framework's compiler comes with Windows):
 
