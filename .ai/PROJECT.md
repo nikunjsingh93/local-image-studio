@@ -21,7 +21,7 @@ FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
   `/api/health`, then points its window there. Closing the window kills the server; `--parent` makes the server end itself
   (cancelling a render) when the app ends any other way. One copy (single-instance plugin). WebView2's data goes to `webview\`
   beside the program. `package.ps1` builds it and copies the program, `studio.py` and `assets\` into the app folder (default
-  `Documents\Apps\Local Image Studio`): after changing `studio.py` or `assets/`, run it again, or the installed app keeps the old copy.
+  `Documents\Models\Local Image Studio`): after changing `studio.py` or `assets/`, run it again, or the installed app keeps the old copy.
 
 ## Project Structure
 

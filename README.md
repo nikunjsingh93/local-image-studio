@@ -13,7 +13,7 @@ It serves a page at http://127.0.0.1:7868 and stops by itself about 10 s after i
 
 ## Start
 
-**Desktop app** (its own window, no browser): `Local Image Studio.exe` in `Documents\Apps\Local Image Studio`. That folder holds
+**Desktop app** (its own window, no browser): `Local Image Studio.exe` in `Documents\Models\Local Image Studio`. That folder holds
 everything the app needs: the program, `studio\` (this repository's `studio.py` and `assets\`, plus its `settings.json` and
 `studio.log`) and `webview\` (WebView2's cache). It starts the server on a free port, and closing the window ends it and any
 render. Opening it twice brings the open window forward. Build and install it, or update it after a change here:
