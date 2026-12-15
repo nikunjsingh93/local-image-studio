@@ -1,5 +1,8 @@
 import argparse
 import base64
+import hashlib
+import os
+import shutil
 import json
 import mimetypes
 import re
@@ -38,21 +41,29 @@ FAST_LORA = 'ideogram-4.6-dmd2-2steps.safetensors'
 # sd-cli scripts: the first reads the prompt and makes the noise, the second decodes. @NAME@ is filled in by `script`.
 PREPARE = '''# version: 0.0.0
 fn main() {
-    text = load_text_encoder(@ENCODER@, family = "ideogram4_6", backend = "cpu")
     vae = load_vae(@VAE@, family = "ideogram4_6", backend = @VAE_BACKEND@, conv_direct_mode = "on")
     model = load_dit(@MODEL@, family = "ideogram4_6", attn_type = "flash", backend = "cpu")
-    c = encode_prompt(text, @PROMPT@, width = @WIDTH@, height = @HEIGHT@)
+    @READ@
     predict = predictor(model, c)
     @EDIT@
     base = tensor::zeros(latent_shape(vae, width = @WIDTH@, height = @HEIGHT@))
     sigmas = make_sigmas(predict, latent = base, steps = @STEPS@, scheduler = "logit_normal")
     rng = make_rng("cuda", seed = @SEED@)
-    tensor::save(@COND@, c.crossattn)
     tensor::save(@SIGMAS@, sigmas)
     tensor::save(@NOISE@, add_noise(predict, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0]))
     return {}
 }
 '''
+# Reading the prompt takes about 8 s; its result is kept (PROMPTS) and read back when the same prompt comes again at the
+# same size, which gives the same bits. Making the noise without it takes 0.1 s.
+READ = '''text = load_text_encoder(@ENCODER@, family = "ideogram4_6", backend = "cpu")
+    c = encode_prompt(text, @PROMPT@, width = @WIDTH@, height = @HEIGHT@)
+    tensor::save(@COND@, c.crossattn)'''
+READ_KEPT = '''c = {crossattn = tensor::load(@COND@)}'''
+PROMPTS = Path(tempfile.gettempdir()) / 'image-studio-prompts'
+KEEP_PROMPTS = 12
+# sd-cli's CPU work (reading the prompt) on every core: 7.8 s instead of 12.6, the same result.
+THREADS = ['-t', str(os.cpu_count() or 8)]
 # For an edit, the photo at the picture's size goes to the model as a reference (its latent's mode).
 EDIT = '''photo = tensor::interpolate(image::load(@PHOTO@, channels = 3), axes = [1, 2], size = [@WIDTH@, @HEIGHT@])
     tensor::save(@REF@, vae_to_dit_latents(vae, vae_encode(vae, photo, rng = make_rng("cuda", seed = 0), posterior = "mode")))'''
@@ -124,6 +135,19 @@ def script(path, text, values):
             value.as_posix() if isinstance(value, Path) else value, ensure_ascii=False)
     path.write_text(''.join(parts), encoding='utf-8')
     return path
+
+
+def keep_prompt(cond, kept):
+    # Keeps a read prompt for next time, and only the newest KEEP_PROMPTS of them (each some MB).
+    try:
+        PROMPTS.mkdir(exist_ok=True)
+        part = kept.with_suffix('.part')
+        shutil.copyfile(cond, part)
+        part.replace(kept)
+        for old in sorted(PROMPTS.glob('*.npy'), key=lambda path: path.stat().st_mtime, reverse=True)[KEEP_PROMPTS:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def uses_a16(params):
@@ -315,10 +339,21 @@ class Studio:
                 values[name.upper()].write_bytes(data)
             if 'photo' in uploads:
                 values['EDIT'] = Code(script(folder / 'edit.part', EDIT, values).read_text(encoding='utf-8'))
-            sd = lambda name, text: [cli, '-M', 'dgl', '--script', script(folder / name, text, values)]
-            self.phase('Reading photo and prompt' if 'photo' in uploads else 'Reading prompt')
+            key = hashlib.sha256(json.dumps([str(encoder), values['PROMPT'], params['width'], params['height']]).encode()).hexdigest()
+            kept = PROMPTS / f'{key}.npy'
+            if kept.is_file():
+                os.utime(kept)
+                values['COND'] = kept
+                values['READ'] = Code(script(folder / 'read.part', READ_KEPT, values).read_text(encoding='utf-8'))
+            else:
+                values['READ'] = Code(script(folder / 'read.part', READ, values).read_text(encoding='utf-8'))
+            sd = lambda name, text: [cli, *THREADS, '-M', 'dgl', '--script', script(folder / name, text, values)]
+            self.phase(('Reading photo' if 'photo' in uploads else 'Preparing') if kept.is_file()
+                       else 'Reading photo and prompt' if 'photo' in uploads else 'Reading prompt')
             if not self.run(sd('prepare.dgl', PREPARE), cli.parent, output, params):
                 return False
+            if not kept.is_file():
+                keep_prompt(values['COND'], kept)
             self.phase('Denoising')
             steps = [engine, 'ideogram', 'run', f'model={model}', f'cond={values["COND"]}', f'start={values["NOISE"]}',
                      f'sigmas={values["SIGMAS"]}', f'out={values["LATENT"]}', *(f'lora={path}' for path in lora),
@@ -331,7 +366,7 @@ class Studio:
     def render_sd(self, paths, params, image, prompt_file, output):
         prompt_file.write_text(params['prompt'], encoding='utf-8')
         cli, model, encoder, vae = paths
-        args = [cli, '--backend', 'te=cpu,vae=GPUOpenCL,diffusion=GPUOpenCL',
+        args = [cli, *THREADS, '--backend', 'te=cpu,vae=GPUOpenCL,diffusion=GPUOpenCL',
                 '--diffusion-model', model, '--llm', encoder, '--vae', vae,
                 '--prompt-file', prompt_file, '--output', image, '--cfg-scale', '1.0',
                 '--sampling-method', 'euler', '--attn-type', 'off,diffusion=flash', '--mmap',

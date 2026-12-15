@@ -42,8 +42,11 @@ job and gallery (the page polls every 0.8 s while busy, 2.4 s otherwise). `POST 
 **Z-Image-Turbo** (`render_sd`): one `sd-cli` run, everything on the GPU, `--conv-direct auto,vae=on`, VAE tiling of 512 from 768 px.
 
 **Ideogram up to 1024 px** (`render_a16`), three processes in a temporary folder:
-1. `PREPARE` (DGL): Qwen3-VL 8B reads the prompt on the CPU; saves the condition, the sigmas (`logit_normal`) and the noise. For an
-   edit, `EDIT` is put in (as `Code`, not a string): the photo, resized to the picture's size, VAE-encoded (`posterior = "mode"`).
+1. `PREPARE` (DGL): `READ` (Qwen3-VL 8B reads the prompt on the CPU, about 8 s) or `READ_KEPT`; then the sigmas (`logit_normal`)
+   and the noise. A read prompt is kept in `%TEMP%\image-studio-prompts\<sha256 of encoder, prompt, width, height>.npy` (newest 12)
+   and read back the next time: the same pixels (checked at 1024), and preparing takes 0.1 s. For an edit, `EDIT` is put in (as
+   `Code`, not a string): the photo, resized to the picture's size, VAE-encoded (`posterior = "mode"`). Every sd-cli run gets
+   `-t <cores>`: without it sd-cli used fewer threads (prompt reading 12.6 s instead of 7.8 s; the same result).
 2. `a16.exe ideogram run ... [lora=] [ref=]`: the steps. Progress lines `step n/m`.
 3. `DECODE` or `DECODE_MASKED` (DGL, GPU, `conv_direct_mode = "on"`).
 
@@ -66,7 +69,7 @@ start, before any page), and no render running, the server stops. A render is al
 
 | | time |
 |---|---|
-| Ideogram 8 steps, 1024 x 1024 | not run; the page estimates 1.9 min (2.7 min before the faster decoding) |
+| Ideogram 8 steps, 1024 x 1024 | 111 s; 100 s with a kept prompt (about 170 s before 2026-12-15) |
 | Ideogram Fast, 1024 x 1024 | 1 min 41 s (with the old 70 s decoding) |
 | Ideogram 12 steps, 1024 x 1024 | 3 min 34 s (with the old decoding) |
 | Ideogram brush edit, 8 steps, 512 x 384 | 36 s |
@@ -74,7 +77,9 @@ start, before any page), and no render running, the server stops. A render is al
 | Decoding Ideogram 1024 on the GPU | 72 s, 19 s with direct convolution (pixels within 1 in 255) |
 | Decoding Z-Image 1024 (tiled 512) | 141 s, 66 s with direct convolution (within 3 in 255) |
 
-The page's a16 estimate: `12 + steps * (t * 9.93 + t^2 * 0.27) + 3 + m * 16.5` seconds, m = megapixels, t = m (an edit: 1.25 m,
+| Z-Image 6 steps, 512 x 512 | 48 s |
+
+The page's a16 estimate: `14 + steps * (t * 9.33 + t^2 * 0.25) + 3 + m * 16.5` seconds, m = megapixels, t = m (an edit: 1.25 m,
 plus 2 + 6 m for reading the photo). The sd-cli ones are in `speed` in `studio.js`; their decode figures were scaled, not all measured.
 
 ## Development Commands

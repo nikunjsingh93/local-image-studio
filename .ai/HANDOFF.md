@@ -12,6 +12,11 @@ gallery. It is in this private repository since 2026-12-15; the folder in the mo
 
 ## Recently Completed
 
+- 2026-12-15, faster without changing pictures: read prompts are kept and reused, sd-cli uses every core, and a16's image products
+  are about 9 % faster (a16 `6562abe`, copied into `Ideogram-4.6-dev/engine/`). An 8-step 1024 picture: 111 s, 100 s with a kept
+  prompt (about 170 s before). Checked: the same seed with a kept prompt gives the same pixels; Z-Image at 512 the same pixels with
+  and without `-t`; a16 the same bytes as before on its references. Estimates in `studio.js` updated.
+
 - 2026-12-15: photo editing (Edit a photo tab, brush, Erase, Clear; "Edit this image" on any picture), direct convolution for decoding,
   the server stops when its last tab closes, one copy per port, the repository with a README, the launcher's source, these docs.
 - 2026-12-14: 2K sizes; Ideogram 4.6 dev added, through a16 up to 1024 with a Fast option; FLUX.2 Klein 4B removed.
@@ -30,7 +35,7 @@ gallery. It is in this private repository since 2026-12-15; the folder in the mo
 - A test copy on port 7871 stopped 11 s after its page was left; a second copy on the same port failed with WinError 10048.
 - Decoding at 1024: 72 s before, 19 s after (PSNR 69 against the old picture). Z-Image decode at 1024: 141 s before, 66 s after.
 - Not run: a prompt-only edit in the app (the same path without a mask; tested with a16 directly: "Make it snow heavily" worked),
-  Ideogram above 1024 or Z-Image after the decoding change in the app, and an 8-step 1024 picture after the change.
+  Ideogram above 1024, and Z-Image at 1024 after the decoding change in the app.
 
 ## Known Issues
 
@@ -38,5 +43,6 @@ See `.ai/PROJECT.md`: the missing turbo sample, and estimates not all measured.
 
 ## Next Steps
 
-- Measure an 8-step Ideogram picture and a Z-Image picture at 1024 in the app and correct the estimates in `studio.js`.
+- Measure a Z-Image picture at 1024 in the app and correct its estimate in `studio.js`.
+- Faster still, same pictures: keep the models loaded between renders (a lasting sd-cli or a16 process); a16's NEON products.
 - Maybe: more than one reference photo (Ideogram takes several, up to 20480 tokens; a16 takes one now), and a softer mask edge.

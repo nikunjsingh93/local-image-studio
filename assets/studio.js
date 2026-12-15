@@ -56,10 +56,10 @@ function refreshDimensions() {
   let hint = `${defaults[model]} steps recommended`;
   const m = round(w) * round(h) / 2 ** 20;
   if (model.startsWith('ideogram') && Number(byId('size').value) <= fastLimit && steps > 0) {
-    // a16, fitted to 512 and 1024 px: a step, and decoding the whole picture at once on the GPU. An edit has a
-    // quarter more tokens (the photo's) and reads the photo first.
+    // a16, fitted to 512 and 1024 px: a step, and decoding the whole picture at once on the GPU (8 steps at 1024 took 111 s;
+    // a prompt read before takes about 9 s less). An edit has a quarter more tokens (the photo's) and reads the photo first.
     const t = editing ? m * 1.25 : m;
-    const seconds = 12 + steps * (t * 9.93 + t * t * 0.27) + 3 + m * 16.5 + (editing ? 2 + m * 6 : 0);
+    const seconds = 14 + steps * (t * 9.33 + t * t * 0.25) + 3 + m * 16.5 + (editing ? 2 + m * 6 : 0);
     hint += seconds < 90 ? ` · about ${Math.round(seconds / 5) * 5} s` : ` · about ${(seconds / 60).toFixed(1)} min`;
   } else if (rate && steps > 0) {
     const decode = Number(byId('size').value) > 1024 ? rate.decodeLarge : rate.decode;
