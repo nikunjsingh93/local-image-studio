@@ -5,6 +5,7 @@
 Only what a standard-library program needs: the interpreter and its DLLs, the standard library compiled into python314.zip
 (without tests, IDLE, Tk, pip and site-packages), and a ._pth file so it ignores any other Python on the machine.
 """
+import py_compile
 import shutil
 import sys
 import tempfile
@@ -27,18 +28,33 @@ def main(home, dest):
     for path in (home / 'DLLs').iterdir():
         if not path.name.lower().startswith(SKIP_DLLS) and not path.name.lower().endswith(('.ico', '.cat')):
             shutil.copy2(path, dest / path.name)
-    with tempfile.TemporaryDirectory() as scratch:
-        lib = Path(scratch) / 'Lib'
-        shutil.copytree(home / 'Lib', lib, ignore=lambda folder, names: [n for n in names if n in SKIP_LIB])
-        with zipfile.PyZipFile(dest / f'{tag}.zip', 'w', zipfile.ZIP_DEFLATED, optimize=1) as archive:
-            for path in sorted(lib.iterdir()):
-                if path.is_dir() and (path / '__init__.py').is_file() or path.suffix == '.py':
-                    archive.writepy(str(path))
-                elif path.is_dir():  # folders that are not packages, e.g. none today
-                    continue
+    # Each file is compiled under its name inside the zip (json/__init__.py), not the path it was compiled from: that path
+    # would carry the builder's user name into every .pyc.
+    lib = home / 'Lib'
+    with tempfile.TemporaryDirectory() as scratch, zipfile.ZipFile(dest / f'{tag}.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+        for source in python_files(lib):
+            name = source.relative_to(lib).as_posix()
+            compiled = Path(scratch) / 'x.pyc'
+            try:
+                py_compile.compile(str(source), str(compiled), dfile=name, doraise=True, optimize=1)
+            except py_compile.PyCompileError as error:
+                print(f'skipped {name}: {error.msg.splitlines()[-1]}')
+                continue
+            archive.write(compiled, name[:-3] + '.pyc')
     (dest / f'{tag}._pth').write_text(f'{tag}.zip\n.\n', encoding='utf-8')
     size = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file())
     print(f'Python {sys.version.split()[0]} copied to {dest} ({size / 2**20:.0f} MB)')
+
+
+def python_files(folder):
+    """The .py files in a folder and in its packages (folders with an __init__.py, all the way down)."""
+    for path in sorted(folder.iterdir()):
+        if path.name in SKIP_LIB:
+            continue
+        if path.suffix == '.py':
+            yield path
+        elif path.is_dir() and (path / '__init__.py').is_file():
+            yield from python_files(path)
 
 
 if __name__ == '__main__':

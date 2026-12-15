@@ -29,6 +29,9 @@ Before making changes:
 - The models, `sd-cli` and `a16.exe` are not in this repository. The engines ship in the app folder's `engines\` and in the
   release zip; models are imported by each user (see `.ai/PROJECT.md`).
   Never commit model files, engines or generated pictures.
+- The release zip must not hold the builder's user folder (`C:\Users\<name>`): `package.ps1 -Zip` checks it with
+  `desktop\check_zip.py` and refuses. Build `sd-cli` with MSVC's `/d1trimfile:<build folder>` (both slashes), or it writes its
+  sources' full paths in; the app is built with `--remap-path-prefix` and Tauri's `custom-protocol` for the same reason.
 - The page only talks to its own server on 127.0.0.1. Keep the server's checks: the Host and Origin headers, JSON only, size limits,
   and file names it makes itself.
 - One render at a time, and one model in memory at a time. Stop any server or render you started, by its process id or task, and no

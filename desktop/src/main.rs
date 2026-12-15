@@ -16,15 +16,15 @@ struct Server(Mutex<Option<Child>>);
 
 const NO_WINDOW: u32 = 0x0800_0000;
 
-/// The folder with studio.py: `studio` beside the program, or (while developing) the repository around `desktop`.
+/// The folder with studio.py: `studio` beside the program, or (while developing) the repository around
+/// `desktop\target\<profile>`, found by going up from the program (not a path written in at build time).
 fn studio_folder() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let beside = exe.parent()?.join("studio");
     if beside.join("studio.py").is_file() {
         return Some(beside);
     }
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent()?.to_path_buf();
-    repo.join("studio.py").is_file().then_some(repo)
+    exe.ancestors().skip(1).take(5).find(|folder| folder.join("studio.py").is_file()).map(PathBuf::from)
 }
 
 /// Python without a console: a copy in `python` beside the program first, then the installed one.

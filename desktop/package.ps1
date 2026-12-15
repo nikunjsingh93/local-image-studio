@@ -16,7 +16,10 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $here
 Push-Location $here
-try { cargo build --release; if ($LASTEXITCODE) { throw 'The build failed.' } } finally { Pop-Location }
+# Paths of the sources (this folder, the crates in ~\.cargo) go into the program's messages: write ~ for the user's folder.
+$rustflags = $env:RUSTFLAGS
+$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+try { cargo build --release; if ($LASTEXITCODE) { throw 'The build failed.' } } finally { $env:RUSTFLAGS = $rustflags; Pop-Location }
 if (Get-Process 'Local Image Studio' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Destination*" }) {
     throw 'Close Local Image Studio first.'
 }
@@ -43,5 +46,7 @@ if ($Zip) {
     if (Test-Path $Zip) { Remove-Item $Zip }
     Compress-Archive -Path $top -DestinationPath $Zip -CompressionLevel Optimal
     Remove-Item $stage -Recurse -Force
+    & (Join-Path $Python 'python.exe') -I (Join-Path $here 'check_zip.py') $Zip $env:USERPROFILE
+    if ($LASTEXITCODE) { throw "The zip has paths with the user's folder in it (above): it is not fit to publish." }
     Write-Output ("Zip: $Zip ({0:N0} MB)" -f ((Get-Item $Zip).Length / 1MB))
 }

@@ -14,6 +14,13 @@ so clone this repository to work on it (for example into `Documents\Projects`), 
 
 ## Recently Completed
 
+- 2026-12-15, night: the repository is public (recreated, every commit on the no-reply address) and the release zip rebuilt
+  without the builder's user folder in it: Python's files compiled under their names in the zip, the app with
+  `--remap-path-prefix` and Tauri's `custom-protocol` (a plain cargo build is a Tauri dev build, which writes `desktop`'s path
+  in), `studio_folder` finding the repo by going up from the exe, `sd-cli` rebuilt with `/d1trimfile` (same sources), and
+  `check_zip.py` run by `package.ps1 -Zip`. Checked unzipped: the window and server start, models imported, 512 renders:
+  Z-Image the same bytes as with the old sd-cli (66 s), Ideogram fast 23-27 s (not the same bytes run to run, with either).
+
 - 2026-12-15, evening: the app is self-contained for any Snapdragon X laptop: `engines\` (sd-cli, a16) and `python\` (bundled)
   in the app folder, models imported in Settings (found by name, nothing copied), a16 only with SME, a PowerShell folder picker,
   the browser launcher and the missing sample picture removed, an MIT license, the release zip from `package.ps1 -Zip` (28 MB).
