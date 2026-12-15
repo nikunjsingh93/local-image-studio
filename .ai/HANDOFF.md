@@ -1,0 +1,42 @@
+# Development Handoff
+
+## Last Updated
+
+Date: 2026-12-15
+Agent: Claude Code (Opus 5.5)
+
+## Current State
+
+The studio works: Z-Image-Turbo, Ideogram 4.6 dev (8 steps by default, Fast with 2), photo editing with a brush or by prompt, and a
+gallery. It is in this private repository since 2026-12-15; the folder in the models folder is the working copy.
+
+## Recently Completed
+
+- 2026-12-15: photo editing (Edit a photo tab, brush, Erase, Clear; "Edit this image" on any picture), direct convolution for decoding,
+  the server stops when its last tab closes, one copy per port, the repository with a README, the launcher's source, these docs.
+- 2026-12-14: 2K sizes; Ideogram 4.6 dev added, through a16 up to 1024 with a Fast option; FLUX.2 Klein 4B removed.
+
+## Files Changed (2026-12-15)
+
+- `studio.py`: `picture`, edit fields in `options`, `EDIT`, `DECODE_MASKED`, `Code`, `render_a16` with uploads, `--conv-direct` in
+  `render_sd`, page tracking (`seen`, `unused`, `/api/closed`, `watch` in `main`), `Server`.
+- `assets/`: mode switch, editor canvases, brush, page id and `pagehide` beacon, estimates.
+- `README.md`, `.gitignore`, `Launcher.cs`, `AGENTS.md`, `CLAUDE.md`, `.ai/`.
+
+## Verification (2026-12-15)
+
+- Brush edits in the app: 512 x 384 in 36 s, 1024 x 768 in 1 min 55 s; the taxi appeared with the specific wording; outside the mask
+  the pixels equal the photo's (max difference 0).
+- A test copy on port 7871 stopped 11 s after its page was left; a second copy on the same port failed with WinError 10048.
+- Decoding at 1024: 72 s before, 19 s after (PSNR 69 against the old picture). Z-Image decode at 1024: 141 s before, 66 s after.
+- Not run: a prompt-only edit in the app (the same path without a mask; tested with a16 directly: "Make it snow heavily" worked),
+  Ideogram above 1024 or Z-Image after the decoding change in the app, and an 8-step 1024 picture after the change.
+
+## Known Issues
+
+See `.ai/PROJECT.md`: the missing turbo sample, and estimates not all measured.
+
+## Next Steps
+
+- Measure an 8-step Ideogram picture and a Z-Image picture at 1024 in the app and correct the estimates in `studio.js`.
+- Maybe: more than one reference photo (Ideogram takes several, up to 20480 tokens; a16 takes one now), and a softer mask edge.

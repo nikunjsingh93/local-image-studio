@@ -1,0 +1,104 @@
+# Project Knowledge
+
+Lasting knowledge. What is going on right now is in [HANDOFF.md](HANDOFF.md).
+
+## Overview
+
+Local Image Studio: a web app that makes and edits pictures on the owner's ASUS Zenbook A16 (Snapdragon X2 Elite Extreme, 18 cores,
+Adreno GPU, 48 GB, Windows 11 on ARM) with local models. The server serves one page at http://127.0.0.1:7868, runs the engines as
+child processes, and keeps a gallery. Models: Z-Image-Turbo, and Ideogram 4.6 dev (with a Fast option and photo editing).
+FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
+
+## Technology Stack
+
+- Python 3.14 arm64, standard library only (`http.server`, `subprocess`, `threading`).
+- The page: HTML, CSS and JavaScript without a framework; the brush editor is two canvases.
+- Engines: stable-diffusion.cpp's `sd-cli` (OpenCL on the Adreno; its DGL scripts for Ideogram), and `a16.exe ideogram run`
+  from the a16 engine (CPU, SME and NEON) for Ideogram's transformer up to 1024 px.
+- Launcher: `Launcher.cs`, .NET Framework 4, runs `pythonw.exe studio.py --open` from the user's Python install.
+
+## Project Structure
+
+| | |
+|---|---|
+| `studio.py` | everything on the server: models table, request checks (`options`, `picture`), renders (`Studio`), routes (`Handler`), sd-cli scripts |
+| `assets/index.html`, `studio.css`, `studio.js` | the page: settings, time estimates, editor and brush, progress, gallery |
+| `Launcher.cs`, `Open Image Studio.exe` | the launcher and its build |
+| `README.md` | how to start it and the folder layout |
+
+The studio lives in the models folder, which is `--models` (default: this folder's parent):
+
+    Z-Image-Turbo/engine-opencl-arm64/sd-cli.exe, Z-Image-Turbo/weights/...
+    Ideogram-4.6-dev/engine/sd-cli.exe, a16.exe; Ideogram-4.6-dev/weights/...; Ideogram-4.6-dev/loras/ideogram-4.6-dmd2-2steps.safetensors
+    Generated Images/   pictures, each with a .json of its settings
+
+## Architecture
+
+**Requests.** `POST /api/generate` (JSON; up to 80 MB for photo uploads, 32 KB otherwise) → `options()` checks every field and returns
+`params` and `uploads`; `Studio.start` checks that the files exist and starts one render thread. `GET /api/state?page=<id>` gives the
+job and gallery (the page polls every 0.8 s while busy, 2.4 s otherwise). `POST /api/cancel` kills the running engine.
+`POST /api/closed` is the page closing.
+
+**Z-Image-Turbo** (`render_sd`): one `sd-cli` run, everything on the GPU, `--conv-direct auto,vae=on`, VAE tiling of 512 from 768 px.
+
+**Ideogram up to 1024 px** (`render_a16`), three processes in a temporary folder:
+1. `PREPARE` (DGL): Qwen3-VL 8B reads the prompt on the CPU; saves the condition, the sigmas (`logit_normal`) and the noise. For an
+   edit, `EDIT` is put in (as `Code`, not a string): the photo, resized to the picture's size, VAE-encoded (`posterior = "mode"`).
+2. `a16.exe ideogram run ... [lora=] [ref=]`: the steps. Progress lines `step n/m`.
+3. `DECODE` or `DECODE_MASKED` (DGL, GPU, `conv_direct_mode = "on"`).
+
+Ideogram above 1024 px goes through `sd-cli` alone (`render_sd`); Fast and editing are limited to 1024.
+
+**Editing.** The photo goes to the model as a reference latent; there is no strength setting, the model draws a new picture from noise
+that follows the reference. Ideogram's text encoder takes no images. With a brush mask, `DECODE_MASKED` keeps the photo's own pixels
+outside the mask: the mask is reduced to cells of 16 px (`nearest_max`, so a touched cell counts), smoothed back up, and used to lerp
+between the photo and the new picture. Outside the mask the result is the photo exactly (checked: max difference 0). Without a mask
+the whole new picture is used. If the prompt does not contain "keep", " Keep everything else the same." is added (the saved settings
+keep the user's prompt). The page sends the photo as PNG at most 2048 px on its long edge; the server reads the size from the PNG or
+JPEG header and takes the picture's aspect from it, sides rounded to 64.
+
+**Shutting down.** Each page has a random id. The server tracks the pages that polled; a page closing sends `/api/closed`
+(`sendBeacon` on `pagehide`), and a page not heard from for 150 s counts as closed. With no page left for 10 s (120 s after
+start, before any page), and no render running, the server stops. A render is always finished and saved first. `Server` sets
+`SO_EXCLUSIVEADDRUSE`: without it, Windows let several copies bind port 7868 and answer in turn.
+
+## Measured times (on AC power, nothing else running)
+
+| | time |
+|---|---|
+| Ideogram 8 steps, 1024 x 1024 | not run; the page estimates 1.9 min (2.7 min before the faster decoding) |
+| Ideogram Fast, 1024 x 1024 | 1 min 41 s (with the old 70 s decoding) |
+| Ideogram 12 steps, 1024 x 1024 | 3 min 34 s (with the old decoding) |
+| Ideogram brush edit, 8 steps, 512 x 384 | 36 s |
+| Ideogram brush edit, 8 steps, 1024 x 768 | 1 min 55 s |
+| Decoding Ideogram 1024 on the GPU | 72 s, 19 s with direct convolution (pixels within 1 in 255) |
+| Decoding Z-Image 1024 (tiled 512) | 141 s, 66 s with direct convolution (within 3 in 255) |
+
+The page's a16 estimate: `12 + steps * (t * 9.93 + t^2 * 0.27) + 3 + m * 16.5` seconds, m = megapixels, t = m (an edit: 1.25 m,
+plus 2 + 6 m for reading the photo). The sd-cli ones are in `speed` in `studio.js`; their decode figures were scaled, not all measured.
+
+## Development Commands
+
+    python studio.py --port 7871          # a test copy beside the owner's
+    python -c "import ast; ast.parse(open('studio.py', encoding='utf-8').read())"
+    C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe -out:"Open Image Studio.exe" Launcher.cs
+
+There are no automated tests; test in the browser (the built-in browser pane works) and check the saved pictures.
+
+## Important Decisions
+
+- a16 for Ideogram up to 1024: 2.3 to 2.7 s a step at 512, 10.2 s at 1024, against 7.5 and 94 s for sd-cli on the Adreno.
+- Decoding whole with direct convolution. Tiles of 64, 256 and 512 were 47, 48 and 71 s with visible colour shifts; flash attention
+  in the VAE: 71 s; the CPU: 239 s. Rejected.
+- Edits name the thing to change. Tested on a street photo: "Replace the bus with a bright yellow taxi cab." came back unchanged
+  (512 and 1024); "Replace the white bus on the right with a bright yellow taxi cab." worked at both; "Change the bus to a ... taxi"
+  put a taxi elsewhere; "Make it snow heavily." worked. Passing the photo to the text encoder fails: "this text encoder accepts at
+  most 0 media images".
+- The sd-cli scripts are filled by `script()`: `@NAME@` becomes a JSON string (a path or text) or an int; `Code` values go in as they are.
+
+## Known Issues and Pitfalls
+
+- `/samples/turbo` gives 404: its picture is missing from `Z-Image-Turbo` (the page shows "Your generated image will appear here").
+- Rebuilding the launcher gives the same size, not the same bytes, as the committed one (build stamps, not checked).
+- The estimates for sd-cli decoding with direct convolution (Ideogram above 1024, Z-Image above 1024) are scaled, not measured.
+- A browser keeps a background tab's timers to about one a minute; the 150 s rule allows for that.
