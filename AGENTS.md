@@ -41,8 +41,8 @@ Before making changes:
   other. Before a test, check that no other copy of the studio is running (an old copy keeps serving old code).
 - The owner wants a picture within about 3 minutes. Measure a change to rendering in the app, and update the page's time estimates
   (`studio.js`) when the times change.
-- Test Ideogram at 512 first, then 1024. 2048 x 1536 takes about 10 minutes with 8 steps and 4 with Fast: don't run it unless asked.
-- `a16.exe` comes from the a16 engine (github.com/nikunjsingh93/a16-llm-engine, public). A change to `a16 ideogram run`'s settings
+- Test Ideogram at 512 first, then 1024. 2048 x 1536 takes about 7.5 minutes with 8 steps and 3 with Fast (an edit 11 and 4.5): don't run it unless asked.
+- `a16.exe` comes from the a16 engine (github.com/nikunjsingh93/a16-llm-engine, public). A change to `a16 draw`'s settings
   needs a matching change in `render_a16`; copy a new build into the app's `engines\` (or pass `-Engines` to `desktop\package.ps1`).
 - No passwords, keys, private notes, e-mail addresses or paths with the owner's user name in commits: the repository is
   public. Commit as the GitHub no-reply address (set in this clone's git config).

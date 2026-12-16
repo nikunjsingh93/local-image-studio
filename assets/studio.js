@@ -2,11 +2,12 @@
 const byId = (id) => document.getElementById(id);
 const labels = {turbo: 'Z-Image-Turbo', ideogram: 'Ideogram 4.6 dev', 'ideogram-fast': 'Ideogram 4.6 dev · Fast'};
 const defaults = {turbo: 6, ideogram: 8, 'ideogram-fast': 2};
-// Edits go up to this long edge.
-const editLimit = 1024;
-// Ideogram's steps run in a16 where the processor has SME (the server says), else in sd-cli on the GPU.
+// Both models' steps run in a16 where the processor has SME (the server says), else in sd-cli on the GPU.
 let sme = true;
-// Seconds on this laptop, fitted to measured renders. With m = megapixels, a step takes
+// The owner's LoRAs as the server knows them, and for each one chosen on this page its strength.
+let loras = [];
+const chosenLoras = new Map(), strengths = new Map(), maxLoras = 4;
+// Without SME: seconds on this laptop's GPU, fitted to measured renders. With m = megapixels, a step takes
 // m * linear + m * m * square, and decoding takes m * decode (with fewer tiles above 1024 px).
 // Decoding uses direct convolution, about half the time it took before (Z-Image at 1024: 66 s instead of 141).
 const speed = {
@@ -45,8 +46,6 @@ function refreshDimensions() {
     const next = [...byId('model').options].find((option) => !option.disabled);
     if (next) { byId('model').value = next.value; byId('steps').value = defaults[next.value]; }
   }
-  for (const option of byId('size').options) option.disabled = editing && Number(option.value) > editLimit;
-  if (byId('size').selectedOptions[0]?.disabled) byId('size').value = String(editLimit);
   const [w, h] = editing && photo ? [photo.width, photo.height] : byId('ratio').value.split(':').map(Number);
   const scale = Number(byId('size').value) / Math.max(w, h);
   const round = (side) => {
@@ -63,10 +62,16 @@ function refreshDimensions() {
   if (model.startsWith('ideogram') && sme && steps > 0) {
     // a16, fitted to 512 and 1024 px: a step, and decoding the whole picture at once on the GPU (8 steps at 1024 took 111 s;
     // a prompt read before takes about 9 s less). An edit has a quarter more tokens (the photo's) and reads the photo first.
-    // Above 1 megapixel attention costs more than its square (57 s a step at 3), and the picture is decoded in tiles.
+    // Above 1 megapixel attention costs more than its square (45 s a step at 3), and the picture and an edit's photo go through the GPU in tiles.
     const t = editing ? m * 1.25 : m;
-    const step = t * 9.33 + t * t * 0.25 + (t > 1 ? 6.7 * (t - 1) ** 2 : 0);
-    const seconds = 14 + steps * step + 3 + m * (Number(byId('size').value) > 1024 ? 37 : 16.5) + (editing ? 2 + m * 6 : 0);
+    const step = t * 9.33 + t * t * 0.25 + (t > 1 ? 3.7 * (t - 1) ** 2 : 0);
+    const large = Number(byId('size').value) > 1024;
+    const seconds = 14 + steps * step + 3 + m * (large ? 22 : 16.5) + (editing ? 2 + m * (large ? 15 : 6) : 0);
+    hint += seconds < 90 ? ` · about ${Math.round(seconds / 5) * 5} s` : ` · about ${(seconds / 60).toFixed(1)} min`;
+  } else if (model === 'turbo' && sme && steps > 0) {
+    // a16 too: 1.5 s a step at 512, 7.5 at 1024, 39 at 2048 x 1536, and the larger decoder.
+    const step = m * 5.6 + m * m * 1.9 + (m > 1 ? 1.3 * (m - 1) ** 2 : 0);
+    const seconds = 6 + steps * step + m * (m > 1 ? 36 : 30);
     hint += seconds < 90 ? ` · about ${Math.round(seconds / 5) * 5} s` : ` · about ${(seconds / 60).toFixed(1)} min`;
   } else if (rate && steps > 0) {
     const decode = Number(byId('size').value) > 1024 ? rate.decodeLarge : rate.decode;
@@ -74,6 +79,63 @@ function refreshDimensions() {
     hint += ` · about ${Math.max(1, Math.round(seconds / 60))} min`;
   }
   byId('hint').textContent = hint;
+  showLoras();
+}
+
+const familyOf = (model) => model.startsWith('ideogram') ? 'ideogram' : model;
+const lorasInUse = () => loras.filter((entry) => entry.family === familyOf(byId('model').value) && chosenLoras.get(entry.id) && entry.ready);
+
+// The LoRAs made for the chosen model, each with a tick, its strength and a button that takes it off the list.
+function showLoras() {
+  const family = familyOf(byId('model').value);
+  const fitting = loras.filter((entry) => entry.family === family);
+  const key = JSON.stringify([family, sme, fitting]);
+  const used = lorasInUse().length;
+  byId('lora-count').textContent = used ? `· ${used} in use` : '';
+  byId('add-loras').disabled = !sme;
+  if (byId('lora-list').dataset.key === key) return;
+  byId('lora-list').dataset.key = key;
+  byId('lora-list').replaceChildren(...fitting.map((entry) => {
+    const item = document.createElement('li');
+    const label = document.createElement('label'), tick = document.createElement('input'), name = document.createElement('span');
+    tick.type = 'checkbox';
+    tick.checked = Boolean(chosenLoras.get(entry.id)) && entry.ready;
+    tick.disabled = !entry.ready || !sme;
+    tick.onchange = () => {
+      if (tick.checked && lorasInUse().length >= maxLoras) { tick.checked = false; loraNote(`At most ${maxLoras} at a time.`); return; }
+      chosenLoras.set(entry.id, tick.checked);
+      showLoras();
+    };
+    name.textContent = name.title = entry.name + (entry.ready ? '' : ' (file missing)');
+    label.append(tick, name);
+    const strength = document.createElement('input');
+    strength.type = 'number';
+    Object.assign(strength, {min: -2, max: 2, step: 0.05, required: true, value: strengths.get(entry.id) ?? 1, ariaLabel: `Strength of ${entry.name}`});
+    strength.oninput = () => { if (Number.isFinite(strength.valueAsNumber)) strengths.set(entry.id, strength.valueAsNumber); };
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '✕';
+    remove.title = remove.ariaLabel = `Take ${entry.name} off the list (the file is kept)`;
+    remove.onclick = async () => {
+      try { loras = (await api('/api/forget-lora', {id: entry.id})).loras; showLoras(); } catch (error) { loraNote(error.message); }
+    };
+    item.append(label, strength, remove);
+    return item;
+  }));
+}
+
+function loraNote(text) { byId('lora-note').textContent = text; }
+
+async function addLoras(files) {
+  const result = await api('/api/add-loras', {files});
+  loras = result.loras;
+  const names = (family) => loras.filter((entry) => result.added.includes(entry.id) && entry.family === family).map((entry) => entry.name);
+  const here = familyOf(byId('model').value), other = here === 'turbo' ? 'ideogram' : 'turbo';
+  for (const entry of loras) if (result.added.includes(entry.id) && entry.family === here && lorasInUse().length < maxLoras) chosenLoras.set(entry.id, true);
+  loraNote([names(here).length && `Added ${names(here).join(', ')}.`,
+    names(other).length && `Added for ${labels[other]}: ${names(other).join(', ')} (choose that model to see it).`,
+    ...result.problems].filter(Boolean).join(' '));
+  showLoras();
 }
 
 function preview(url, settings, name) {
@@ -84,7 +146,8 @@ function preview(url, settings, name) {
   image.alt = settings?.prompt || 'Locally generated image';
   byId('empty').hidden = true;
   const kind = settings?.edit ? ` · ${settings.edit === 'brush' ? 'Brush edit' : 'Edit'}` : '';
-  byId('caption').textContent = settings ? `${labels[settings.model]}${kind} · ${settings.width} × ${settings.height} · Seed ${settings.seed}` : name;
+  const withLoras = settings?.loras?.length ? ` · ${settings.loras.map((lora) => `${lora.name} ${lora.strength}`).join(', ')}` : '';
+  byId('caption').textContent = settings ? `${labels[settings.model]}${kind}${withLoras} · ${settings.width} × ${settings.height} · Seed ${settings.seed}` : name;
   byId('download').href = url;
   byId('download').download = name;
   byId('download').hidden = false;
@@ -275,6 +338,7 @@ byId('settings').addEventListener('submit', async (event) => {
       model: byId('model').value, ratio: byId('ratio').value, size: byId('size').valueAsNumber || Number(byId('size').value),
       steps: byId('steps').valueAsNumber, seed: byId('seed').value === '' ? null : byId('seed').valueAsNumber,
       prompt: byId('prompt').value,
+      loras: lorasInUse().map((entry) => ({id: entry.id, strength: strengths.get(entry.id) ?? 1})),
     };
     if (mode === 'edit') {
       if (!photo) throw new Error('Choose a photo to edit first.');
@@ -300,6 +364,10 @@ byId('reuse').onclick = () => {
   for (const key of ['model', 'ratio', 'size', 'steps', 'seed', 'prompt']) {
     if (key !== 'ratio' || currentSettings.ratio !== 'photo') byId(key).value = currentSettings[key];
   }
+  chosenLoras.clear();
+  for (const lora of currentSettings.loras || []) { chosenLoras.set(lora.id, true); strengths.set(lora.id, lora.strength); }
+  byId('lora-list').dataset.key = '';
+  if (currentSettings.loras?.length) byId('loras').open = true;
   refreshDimensions();
   byId('prompt').focus();
 };
@@ -346,6 +414,7 @@ async function loadModels() {
   const data = await api('/api/models');
   models = data;
   sme = data.sme;
+  loras = (await api('/api/loras')).loras;
   for (const option of byId('model').options) {
     const entry = data.models[option.value];
     option.dataset.missing = entry && !entry.ready ? '1' : '';
@@ -400,6 +469,15 @@ byId('import-models').onclick = async () => {
     note.hidden = false;
     note.textContent = error.message;
   }
+};
+
+byId('add-loras').onclick = async () => {
+  byId('add-loras').disabled = true;
+  try {
+    const {files} = await api('/api/choose-loras', {});
+    if (files.length) await addLoras(files);
+  } catch (error) { loraNote(error.message); }
+  finally { byId('add-loras').disabled = !sme; }
 };
 
 async function loadFolder() {

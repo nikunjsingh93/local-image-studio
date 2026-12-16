@@ -14,6 +14,15 @@ so clone this repository to work on it (for example into `Documents\Projects`), 
 
 ## Recently Completed
 
+- 2026-12-16, evening (asked for): **Z-Image through a16** (1024 in 77 s in the app, about 4 min 25 s before), **LoRAs** for both models (a list on the
+  page, files added with Windows' picker), **editing up to 2048 px**, faster 2K (decoding in smaller tiles, a16's attention). Needs the a16
+  with `draw` (a16 of the same evening). Checked in the page or through the server with a scratch gallery: Z-Image 1024 with a LoRA; a whole-photo
+  edit and a brush edit at 2048 x 1536 with Fast (outside the brush 0 difference); Stop while stepping and decoding; wrong LoRA files and
+  requests refused; estimates for every size. Not tried: the file picker by hand, a LoRA downloaded from the internet (made-up ones were
+  used), an Ideogram LoRA other than Fast's, edits at 2K with 8 steps, 2048 x 2048.
+  Installed for the owner, and in the v1.0.0 release zip (replaced again). Build a release with an `-Engines` folder that also has the
+  three license files: a folder with only the two programs gives a zip without them, and `package.ps1` does not complain.
+
 - 2026-12-16: Ideogram above 1024 in a16 too, with Fast: 2048 x 1536 in about 10 minutes with 8 steps (sd-cli: about 107), 4 with Fast,
   decoded in tiles of 1024 px. Both pictures looked right (Fast misspelt a sign that 8 steps got right). Fast went through the studio
   itself; the 8 steps ran `a16 ideogram run` and the decoding script by hand. Not tried: 2048 x 2048, edits above 1024.

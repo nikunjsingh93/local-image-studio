@@ -14,11 +14,11 @@ FLUX.2 Klein 4B was removed on 2026-12-14 (Z-Image was as fast and better).
 
 - Python 3.14 arm64, standard library only (`http.server`, `subprocess`, `threading`).
 - The page: HTML, CSS and JavaScript without a framework; the brush editor is two canvases.
-- Engines: stable-diffusion.cpp's `sd-cli` (OpenCL on the Adreno; its DGL scripts for Ideogram), and `a16.exe ideogram run`
-  from the a16 engine (CPU, SME and NEON) for Ideogram's transformer up to 1024 px.
+- Engines: stable-diffusion.cpp's `sd-cli` (OpenCL on the Adreno; its DGL scripts), and `a16.exe draw serve` from the a16 engine (CPU, SME
+  and NEON) for both models' transformers, at every size.
 - Engines: `engines\sd-cli.exe` (both models use the same build) and `engines\a16.exe`, beside `studio\` in the app
   (`engines_folder()`, or `--engines`). a16 is built with `target-cpu=native` on an X2 and uses SME unconditionally, so the
-  studio uses it only when `IsProcessorFeaturePresent(70)` (SME) is true; otherwise Ideogram runs in sd-cli and Fast is refused.
+  studio uses it only when `IsProcessorFeaturePresent(70)` (SME) is true; otherwise both run in sd-cli (`render_sd`), and Fast, editing and LoRAs are refused.
 - Python: `desktop/bundle_python.py` copies the installed Python 3.14 ARM64 into the app's `python\` (interpreter, DLLs, the
   standard library compiled into `python314.zip` without tests, Tk, pip and site-packages, and a `._pth` that isolates it), 23 MB.
   The folder picker is Windows PowerShell's `FolderBrowserDialog` (no Tk needed).
@@ -56,24 +56,31 @@ it; refused during a render). `POST /api/choose-folder` opens Windows' folder pi
 `{name}` moves a picture and its .json to the Recycle Bin (`SHFileOperationW` with undo). The page shows "has stopped" only after
 three missed answers in a row, and clears it when the server answers again.
 
-**Z-Image-Turbo** (`render_sd`): one `sd-cli` run, everything on the GPU, `--conv-direct auto,vae=on`, VAE tiling of 512 from 768 px.
+**Without SME** (`render_sd`): one `sd-cli` run, everything on the GPU, `--conv-direct auto,vae=on`, VAE tiling of 512 from 768 px. This was
+Z-Image's only way until 2026-12-16.
 
-**Ideogram up to 1024 px** (`render_a16`), three processes in a temporary folder:
+**Both models with SME** (`render_a16`; `SCRIPTS` has each family's name and scheduler in sd-cli's scripts), three processes in a temporary folder:
 1. `PREPARE` (DGL): `READ` (Qwen3-VL 8B reads the prompt on the CPU, about 8 s) or `READ_KEPT`; then the sigmas (`logit_normal`)
    and the noise. A read prompt is kept in `%TEMP%\image-studio-prompts\<sha256 of encoder, prompt, width, height>.npy` (newest 12)
    and read back the next time: the same pixels (checked at 1024), and preparing takes 0.1 s. For an edit, `EDIT` is put in (as
    `Code`, not a string): the photo, resized to the picture's size, VAE-encoded (`posterior = "mode"`). Every sd-cli run gets
    `-t <cores>`: without it sd-cli used fewer threads (prompt reading 12.6 s instead of 7.8 s; the same result).
-2. The steps in `a16.exe ideogram serve model= [lora=] idle=120`, which keeps the model loaded (`Studio.run_kept`, `self.kept`):
+2. The steps in `a16.exe draw serve model= [lora= strength=]... idle=120`, which keeps the model loaded (`Studio.run_kept`, `self.kept`):
    a job is one tab-separated line `cond= start= sigmas= out= [ref=]`, answered by `done` or `error: ...`; progress lines
-   `step n/m`. A new one starts when there is none, the settings differ (Fast or not), or the last job was more than 110 s ago;
+   `step n/m`. A new one starts when there is none, the settings differ (the model, Fast, the LoRAs), or the last job was more than 110 s ago;
    after 120 s without a job a16 ends itself and frees its memory (about 15 GB at 1024). Stop or the studio closing ends it too.
    Keeping it saves the load, about 2 s a render; the pixels are the same.
 3. `DECODE` or `DECODE_MASKED` (DGL, GPU, `conv_direct_mode = "on"`).
 
-Above 1024 px `DECODE` gets `TILING`: tiles of 1024 px with an overlap of 0.25. Whole, sd-cli ends with `GGML_ASSERT(dst->extra)`; tiles of
-128 px left patches of wrong colour (`tile_size_w` is in pixels of the picture). Editing is limited to 1024 (`EDIT_LIMIT`). Without
-SME Ideogram goes through `sd-cli` alone (`render_sd`), about 107 minutes at 2048 x 1536 (calculated; one step was seen to take 12.5).
+Above 1024 px decoding, and an edit's photo, go in tiles (`tiling()`): at most 832 px, overlapping by an eighth, as few as cover the picture. Whole,
+sd-cli ends with `GGML_ASSERT(dst->extra)`. For Z-Image at 2048 x 1536: 107 s, against 215 s in tiles of 1024 with 0.25 and 112 s in tiles of 576;
+1152 did not finish in 400 s. Colours moved by at most 3 of 255 (blurred), no seams to see. Tiles of 128 px left patches of wrong colour.
+
+**LoRAs.** `settings.json` keeps `"loras": {id: {name, path, family}}`. `POST /api/choose-loras` opens the file picker, `/api/add-loras` reads each
+file's header and finds its model by the width of the attention it changes (3840 Z-Image, 4608 Ideogram; LoKr, LoHa and DoRA are refused),
+`/api/forget-lora` takes one off the list, `GET /api/loras` lists them. A render sends `loras: [{id, strength}]` (at most 4, -2 to 2);
+the picture's .json keeps them with their names, and Use settings brings them back. a16 works them into the weights when it loads, so
+changing them costs a reload (2 to 3 s).
 
 **Editing.** The photo goes to the model as a reference latent; there is no strength setting, the model draws a new picture from noise
 that follows the reference. Ideogram's text encoder takes no images. With a brush mask, `DECODE_MASKED` keeps the photo's own pixels
@@ -96,8 +103,10 @@ the page goes to the editor; without that, Chrome would leave the studio to show
 | Ideogram 8 steps, 1024 x 1024 | 111 s; 100 s with a kept prompt (about 170 s before 2026-12-15); 107 s on a hot laptop with a16 kept |
 | Ideogram Fast, 1024 x 1024 | 40 to 42 s (prompt kept; 1 min 41 s on 2026-12-14) |
 | Ideogram Fast, 1024 x 1024 | 1 min 41 s (with the old 70 s decoding) |
-| Ideogram 8 steps, 2048 x 1536 (2026-12-16) | 7 min 35 s for the steps (57 s each, attention 33 of it), 111 s to decode |
-| Ideogram Fast, 2048 x 1536 (2026-12-16) | 4 min |
+| Ideogram, 2048 x 1536 (2026-12-16, evening) | 45 s a step (57 before), 66 s to decode (111): 8 steps about 7 min 30 s, Fast about 3 min (calculated) |
+| Ideogram Fast edit, 2048 x 1536 (2026-12-16) | 4 min 18 s; with the brush 4 min 16 s (reading photo and prompt 57 s, 65 s a step, 66 s to decode) |
+| Z-Image 6 steps, 1024 x 1024, in the app (2026-12-16) | 77 s with a LoRA (steps 46.5 s, decoding whole 30.5 s) |
+| Z-Image, 2048 x 1536 | 39 s a step, 107 s to decode: about 6 min (calculated) |
 | Ideogram 12 steps, 1024 x 1024 | 3 min 34 s (with the old decoding) |
 | Ideogram brush edit, 8 steps, 512 x 384 | 36 s |
 | Ideogram brush edit, 8 steps, 1024 x 768 | 1 min 55 s |
@@ -106,8 +115,9 @@ the page goes to the editor; without that, Chrome would leave the studio to show
 
 | Z-Image 6 steps, 512 x 512 | 48 s |
 
-The page's a16 estimate: `14 + steps * (t * 9.33 + t^2 * 0.25 + 6.7 * (t - 1)^2 if t > 1) + 3 + m * 16.5` seconds (37 for 16.5 above 1024 px), m = megapixels, t = m (an edit: 1.25 m,
-plus 2 + 6 m for reading the photo). The sd-cli ones are in `speed` in `studio.js`; their decode figures were scaled, not all measured.
+The page's a16 estimates, m = megapixels. Ideogram: `14 + steps * (t * 9.33 + t^2 * 0.25 + 3.7 * (t - 1)^2 if t > 1) + 3 + m * 16.5` seconds (22 for 16.5
+above 1024 px), t = m (an edit: 1.25 m, plus 2 + 6 m for reading the photo, 15 for 6 above 1024 px). Z-Image: `6 + steps * (m * 5.6 + m^2 * 1.9 +
+1.3 * (m - 1)^2 if m > 1) + m * 30` (36 above 1024 px). The sd-cli ones are in `speed` in `studio.js`; their decode figures were scaled, not all measured.
 
 ## Development Commands
 
@@ -132,7 +142,8 @@ There are no automated tests; test in the browser (the built-in browser pane wor
 
 - Not tried on a Snapdragon X1 (sd-cli's OpenCL on its Adreno, the no-SME path) or on any other laptop.
 - Making a16 portable (detect SME and SVE at run time, build for a common target) would let X1 laptops use it; not done.
-- The estimates for sd-cli decoding with direct convolution (Ideogram above 1024, Z-Image above 1024) are scaled, not measured.
+- The estimates without SME (`speed` in `studio.js`) are from this X2's GPU; its decode figures above 1024 are scaled, not measured.
+- Above about 1024 px both models may repeat things (Z-Image at 2048 x 1536 drew a fox with two tails and two signs).
 - A browser keeps a background tab's timers to about one a minute, or freezes it; the 600 s rule allows for that.
 - `studio.log` (beside `studio.py`, not committed) records starts, renders, failures, pages opening and closing, and why the
   server stopped. Read it first when the studio "crashed".

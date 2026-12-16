@@ -3,12 +3,20 @@
 A desktop app that makes and edits pictures on a Snapdragon X laptop (Windows 11 on ARM) with local models: nothing leaves the
 computer. It comes with its engines and its own Python; you bring the models and import them.
 
-- **Z-Image-Turbo**, through stable-diffusion.cpp's `sd-cli` on the Adreno GPU (OpenCL).
-- **Ideogram 4.6 dev**, and a **Fast** option with the 2-step add-on. On a Snapdragon X2 (which has SME), the image transformer
-  runs in [a16](https://github.com/nikunjsingh93/a16-llm-engine) on the processor, with `sd-cli` reading the prompt
-  and decoding: 8 steps at 1024 px in about 1 min 50 s, Fast in about 40 s on an X2 Elite Extreme; 2048 x 1536 in about 10 min, Fast in
-  4 (8 steps spell lettering better). On a Snapdragon X1 (no SME) Ideogram runs in `sd-cli` alone: much slower, and without Fast.
-- **Edit a photo** (Ideogram, up to 1024 px): paint with the brush to change only that part, or paint nothing to change the whole
+- **Z-Image-Turbo**, **Ideogram 4.6 dev**, and a **Fast** option of Ideogram with the 2-step add-on. On a Snapdragon X2 (which has SME), the
+  image transformers run in [a16](https://github.com/nikunjsingh93/a16-llm-engine) on the processor, with stable-diffusion.cpp's `sd-cli` reading the prompt and decoding on the Adreno GPU. On a
+  Snapdragon X1 (no SME) everything runs in `sd-cli`: much slower, and without Fast, editing and LoRAs.
+
+  | on an X2 Elite Extreme | 1024 x 1024 | 2048 x 1536 |
+  |---|---|---|
+  | Z-Image-Turbo, 6 steps | 1 min 17 s | about 6 min |
+  | Ideogram, 8 steps (spells best) | 1 min 50 s | about 7 min 30 s |
+  | Ideogram Fast | 40 s | about 3 min |
+
+  Above 1024 px the models sometimes repeat things (a fox with two tails).
+- **LoRAs**: add your own `.safetensors` LoRA files for either model, up to four at once, each with a strength. Plain LoRA only (not LoKr,
+  LoHa or DoRA). The files stay where they are.
+- **Edit a photo** (Ideogram, up to 2048 px): paint with the brush to change only that part, or paint nothing to change the whole
   photo by the prompt. Name the thing and the change, e.g. "Replace the white bus on the right with a yellow taxi"; the studio adds
   "Keep everything else the same."
 - A gallery (in `Pictures\Generated Images` by default; Settings changes it), with Download, Use settings, Edit this image and

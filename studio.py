@@ -43,21 +43,21 @@ MODELS = {
     'ideogram-fast': ('Ideogram 4.6 dev, fast', 'ideogram', True, 2),
 }
 IMPORT_DEPTH = 4
-# a16 (its `ideogram` command) does Ideogram's steps on the processor: 3 times as fast as sd-cli on the GPU at 512 px, 9 times
-# at 1024 (10 s a step against 94), 13 times at 2048 x 1536 (57 s against about 13 minutes). Without SME sd-cli does them.
-# Edits stay at 1024: the photo doubles the picture's tokens, and larger ones were never tried.
-EDIT_LIMIT = 1024
+# a16 (its `draw` command) does both models' steps on the processor: at 1024 px a step of Ideogram takes 10 s against 94 for
+# sd-cli on the GPU, one of Z-Image 7.5 against 31. Without SME sd-cli does them, and there is no Fast, editing or LoRA.
+# How sd-cli's scripts call each family, and its sigmas.
+SCRIPTS = {'turbo': ('z_image', 'discrete'), 'ideogram': ('ideogram4_6', 'logit_normal')}
 FAST_LORA = 'ideogram-4.6-dmd2-2steps.safetensors'
 # sd-cli scripts: the first reads the prompt and makes the noise, the second decodes. @NAME@ is filled in by `script`.
 PREPARE = '''# version: 0.0.0
 fn main() {
-    vae = load_vae(@VAE@, family = "ideogram4_6", backend = @VAE_BACKEND@, conv_direct_mode = "on")
-    model = load_dit(@MODEL@, family = "ideogram4_6", attn_type = "flash", backend = "cpu")
+    vae = load_vae(@VAE@, family = @FAMILY@, backend = @VAE_BACKEND@, conv_direct_mode = "on")
+    model = load_dit(@MODEL@, family = @FAMILY@, attn_type = "flash", backend = "cpu")
     @READ@
     predict = predictor(model, c)
     @EDIT@
     base = tensor::zeros(latent_shape(vae, width = @WIDTH@, height = @HEIGHT@))
-    sigmas = make_sigmas(predict, latent = base, steps = @STEPS@, scheduler = "logit_normal")
+    sigmas = make_sigmas(predict, latent = base, steps = @STEPS@, scheduler = @SCHEDULER@)
     rng = make_rng("cuda", seed = @SEED@)
     tensor::save(@SIGMAS@, sigmas)
     tensor::save(@NOISE@, add_noise(predict, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0]))
@@ -66,7 +66,7 @@ fn main() {
 '''
 # Reading the prompt takes about 8 s; its result is kept (PROMPTS) and read back when the same prompt comes again at the
 # same size, which gives the same bits. Making the noise without it takes 0.1 s.
-READ = '''text = load_text_encoder(@ENCODER@, family = "ideogram4_6", backend = "cpu")
+READ = '''text = load_text_encoder(@ENCODER@, family = @FAMILY@, backend = "cpu")
     c = encode_prompt(text, @PROMPT@, width = @WIDTH@, height = @HEIGHT@)
     tensor::save(@COND@, c.crossattn)'''
 READ_KEPT = '''c = {crossattn = tensor::load(@COND@)}'''
@@ -76,24 +76,35 @@ KEEP_PROMPTS = 12
 THREADS = ['-t', str(os.cpu_count() or 8)]
 # For an edit, the photo at the picture's size goes to the model as a reference (its latent's mode).
 EDIT = '''photo = tensor::interpolate(image::load(@PHOTO@, channels = 3), axes = [1, 2], size = [@WIDTH@, @HEIGHT@])
-    tensor::save(@REF@, vae_to_dit_latents(vae, vae_encode(vae, photo, rng = make_rng("cuda", seed = 0), posterior = "mode")))'''
+    tensor::save(@REF@, vae_to_dit_latents(vae, vae_encode(vae, photo, rng = make_rng("cuda", seed = 0), posterior = "mode"@TILING@)))'''
 # Direct convolution: 1024 px decodes in 19 s instead of 72, the same pixels to within 1 in 255.
 DECODE = '''# version: 0.0.0
 fn main() {
-    vae = load_vae(@VAE@, family = "ideogram4_6", backend = "GPUOpenCL", conv_direct_mode = "on")
+    vae = load_vae(@VAE@, family = @FAMILY@, backend = "GPUOpenCL", conv_direct_mode = "on")
     image::save(@IMAGE@, vae_decode(vae, dit_to_vae_latents(vae, tensor::load(@LATENT@))@TILING@))
     return {}
 }
 '''
-# Above 1024 px the whole picture is too much for the Adreno (sd-cli ends with an assertion). Tiles of 1024 px, with no colour
-# shifts to see (tiles of 128 px had them, and took as long): 111 s at 2048 x 1536.
-TILING = ', tiling = tiling(tile_size_w = 1024, tile_size_h = 1024, target_overlap = 0.25)'
+
+
+def tiling(width, height):
+    # Up to 1024 px a picture is decoded whole. More is too much for the Adreno (sd-cli ends with an assertion), so it is done in
+    # tiles of at most 832 px that overlap by an eighth, as few as cover it. No seams to see; larger tiles took twice as
+    # long (2048 x 1536 with Z-Image's decoder: 107 s, 215 s with tiles of 1024), tiles of 128 px left patches of colour.
+    if max(width, height) <= 1024:
+        return ''
+    def side(length):
+        count = next(n for n in range(1, 99) if length / (n - (n - 1) / 8) <= 832)
+        return min(length, -int(-length / (count - (count - 1) / 8) // 64) * 64)
+    return f', tiling = tiling(tile_size_w = {side(width)}, tile_size_h = {side(height)}, target_overlap = 0.125)'
+
+
 # A brush edit: the new picture where the mask is white, the photo itself elsewhere. The mask is taken in cells of 16 px
 # (a cell counts if any of it is painted) and then smoothed, so the edges blend over about 16 px.
 DECODE_MASKED = '''# version: 0.0.0
 fn main() {
-    vae = load_vae(@VAE@, family = "ideogram4_6", backend = "GPUOpenCL", conv_direct_mode = "on")
-    made = vae_decode(vae, dit_to_vae_latents(vae, tensor::load(@LATENT@)), dtype = "f32")
+    vae = load_vae(@VAE@, family = @FAMILY@, backend = "GPUOpenCL", conv_direct_mode = "on")
+    made = vae_decode(vae, dit_to_vae_latents(vae, tensor::load(@LATENT@)), dtype = "f32"@TILING@)
     photo = image::to_f32(tensor::interpolate(image::load(@PHOTO@, channels = 3), axes = [1, 2], size = [@WIDTH@, @HEIGHT@]))
     cells = tensor::interpolate(image::load(@MASK@, channels = 3), axes = [1, 2], size = [@CELLS_W@, @CELLS_H@], mode = "nearest_max")
     weight = image::to_f32(tensor::interpolate(cells, axes = [1, 2], size = [@WIDTH@, @HEIGHT@]))
@@ -104,8 +115,8 @@ fn main() {
 MAX_UPLOAD = 25 << 20
 # The studio runs without a console (pythonw), so what it does goes to studio.log beside it (at most about 2 MB).
 LOG = logging.getLogger('studio')
-# a16 keeps Ideogram loaded between renders (`a16 ideogram serve`), and ends itself after this many seconds without one,
-# which frees its memory (about 9 GB). The studio starts a new one a little before that.
+# a16 keeps the model loaded between renders (`a16 draw serve`), and ends itself after this many seconds without one,
+# which frees its memory (about 9 GB; Z-Image less). The studio starts a new one a little before that.
 KEEP_LOADED = 120
 # The server stops by itself when no studio page is open: a page closing says so, and a page not heard from for
 # PAGE_GONE seconds counts as closed (a background tab checks in about once a minute, but a browser may freeze it for
@@ -113,6 +124,8 @@ KEEP_LOADED = 120
 # when no page has opened yet, and never stops during a render: the picture is finished and saved first.
 PAGE_GONE, CLOSE_GRACE, START_GRACE = 600, 60, 120
 PAGE_ID = re.compile(r'[A-Za-z0-9]{8,40}\Z')
+# The owner's LoRAs: at most this many in one picture, and how strong one may be.
+MAX_LORAS, MAX_STRENGTH = 4, 2.0
 SIZES = (512, 768, 1024, 2048)
 RATIOS = {'1:1': (1, 1), '4:3': (4, 3), '3:4': (3, 4), '3:2': (3, 2),
           '2:3': (2, 3), '16:9': (16, 9), '9:16': (9, 16)}
@@ -238,8 +251,41 @@ def choose_folder(start, title):
     return chosen or None
 
 
+def choose_files(title):
+    # Windows' file picker, as `choose_folder`: the .safetensors files chosen, or [].
+    script = ('[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $o = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; '
+              '$d = New-Object System.Windows.Forms.OpenFileDialog -Property @{Title=$env:STUDIO_TITLE; Multiselect=$true; '
+              'Filter="LoRA (*.safetensors)|*.safetensors"}; '
+              'if ($d.ShowDialog($o) -eq "OK") { [Console]::Out.Write($d.FileNames -join "`n") }')
+    result = subprocess.run(['powershell.exe', '-NoProfile', '-STA', '-NonInteractive', '-Command', script],
+                            env={**os.environ, 'STUDIO_TITLE': title}, capture_output=True, timeout=3600,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return [line for line in result.stdout.decode('utf-8', 'replace').splitlines() if line.strip()]
+
+
+def lora_family(path):
+    # The model a LoRA file was made for, by the width of what it changes; says so if a16 cannot use it.
+    try:
+        with path.open('rb') as stream:
+            length = struct.unpack('<Q', stream.read(8))[0]
+            if not 2 <= length <= 64 << 20:
+                raise ValueError
+            header = json.loads(stream.read(length))
+        shapes = {name: entry['shape'] for name, entry in header.items() if name != '__metadata__'}
+    except (OSError, ValueError, KeyError, TypeError, struct.error):
+        raise ValueError(f'{path.name} is not a readable .safetensors file.') from None
+    if any(kind in name for name in shapes for kind in ('lokr_', 'hada_', 'dora_scale')):
+        raise ValueError(f'{path.name} is a LoKr, LoHa or DoRA file; only plain LoRA files work.')
+    downs = [shape[-1] for name, shape in shapes.items() if ('lora_A' in name or 'lora_down' in name or 'lora.down' in name)
+             and 'attention' in name and 'context' not in name and len(shape) == 2]
+    for family, width in (('turbo', 3840), ('ideogram', 4608)):
+        if downs and downs.count(width) * 2 > len(downs):
+            return family
+    raise ValueError(f'{path.name} is not a LoRA for {" or ".join(name for name, _ in FAMILIES.values())}.')
+
+
 def has_sme():
-    # a16 is built for processors with SME (Snapdragon X2); without it (X1) Ideogram's steps run in sd-cli instead.
+    # a16 is built for processors with SME (Snapdragon X2); without it (X1) the steps run in sd-cli instead.
     try:
         return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(70))  # PF_ARM_SME_INSTRUCTIONS_AVAILABLE
     except (AttributeError, OSError):
@@ -295,10 +341,6 @@ def keep_prompt(cond, kept):
         pass
 
 
-def uses_a16(params):
-    return SME and params['model'].startswith('ideogram')
-
-
 def picture(value, label, kinds=('png', 'jpeg')):
     # A data URL from the page: its bytes, kind and size in pixels.
     if not isinstance(value, str) or not value.startswith('data:image/') or ';base64,' not in value[:40]:
@@ -341,8 +383,8 @@ def options(payload):
     seed = payload.get('seed')
     uploads = {}
     if edit:
-        if not model.startswith('ideogram') or size > EDIT_LIMIT:
-            raise ValueError(f'Editing works with Ideogram, up to {EDIT_LIMIT} px.')
+        if not model.startswith('ideogram'):
+            raise ValueError('Editing works with Ideogram.')
         photo, kind, (width, height) = picture(payload.get('image'), 'photo')
         uploads['photo'] = (photo, kind)
         if payload.get('mask') is not None:
@@ -355,6 +397,15 @@ def options(payload):
     params = dict(model=model, ratio=ratio, size=size, prompt=prompt.strip(), width=pixels(width),
                   height=pixels(height), steps=integer(payload.get('steps'), 1, 20, 'Steps'),
                   seed=secrets.randbelow(2**31) if seed is None else integer(seed, 0, 2**31 - 1, 'Seed'))
+    loras = payload.get('loras') or []
+    if not isinstance(loras, list) or len(loras) > MAX_LORAS:
+        raise ValueError(f'Choose at most {MAX_LORAS} LoRAs.')
+    for lora in loras:
+        strength = lora.get('strength') if isinstance(lora, dict) else None
+        if type(strength) not in (int, float) or not -MAX_STRENGTH <= strength <= MAX_STRENGTH or not isinstance(lora.get('id'), str):
+            raise ValueError(f'A LoRA\'s strength must be from -{MAX_STRENGTH:g} to {MAX_STRENGTH:g}.')
+    if loras:
+        params['loras'] = [dict(id=lora['id'], strength=round(float(lora['strength']), 3)) for lora in loras]
     if edit:
         params['edit'] = 'brush' if 'mask' in uploads else 'prompt'
     return params, uploads
@@ -435,14 +486,24 @@ class Studio:
             raise ValueError(f'{FAMILIES[family][0]} is not imported yet: choose Settings, then Import models.')
         if fast and not SME:
             raise ValueError('Fast needs a Snapdragon X2 (its SME unit); use Ideogram 4.6 dev without Fast.')
+        if uploads and not SME:
+            raise ValueError('Editing needs a Snapdragon X2 (its SME unit).')
         if fast and not files.get('lora'):
             raise ValueError(f'The fast add-on ({FAST_LORA}) was not found with {FAMILIES[family][0]}: import its folder too.')
         paths = [self.engines / 'sd-cli.exe', *(Path(files[role]) for role in ('model', 'encoder', 'vae'))]
-        if uses_a16(params):
-            paths.append(self.engines / 'a16.exe')
-            if fast:
-                paths.append(Path(files['lora']))
+        loras = [(Path(files['lora']), 1.0)] if fast else []
+        for lora in params.get('loras', ()):
+            entry = load_settings().get('loras', {}).get(lora['id'])
+            if not SME:
+                raise ValueError('LoRAs need a Snapdragon X2 (its SME unit).')
+            if not entry or entry['family'] != family:
+                raise ValueError(f'That LoRA is not one for {FAMILIES[family][0]}.')
+            lora['name'] = entry['name']
+            loras.append((Path(entry['path']), lora['strength']))
+        if SME:
+            paths += [self.engines / 'a16.exe', *(path for path, _ in loras)]
         paths = [path.resolve() for path in paths]
+        strengths = [strength for _, strength in loras]
         for path in paths:
             if not path.is_file():
                 where = 'the app\'s engines folder' if path.parent == self.engines.resolve() else str(path.parent)
@@ -453,7 +514,7 @@ class Studio:
             self.cancelled = False
             self.job = dict(state='running', phase='Loading model', step=0, started=time.monotonic(),
                             settings=params, id=uuid.uuid4().hex)
-            thread = threading.Thread(target=self.render, args=(paths, params, self.job['id'], uploads), daemon=True)
+            thread = threading.Thread(target=self.render, args=(paths, strengths, params, self.job['id'], uploads), daemon=True)
             thread.start()
         return self.info()
 
@@ -537,15 +598,16 @@ class Studio:
             if not self.cancelled:
                 self.job.update(phase=name, step=step)
 
-    def render_a16(self, paths, params, image, output, uploads):
-        cli, model, encoder, vae, engine, *lora = paths
+    def render_a16(self, paths, strengths, params, image, output, uploads):
+        cli, model, encoder, vae, engine, *loras = paths
+        family, scheduler = SCRIPTS[MODELS[params['model']][1]]
         with tempfile.TemporaryDirectory(prefix='image-studio-', ignore_cleanup_errors=True) as folder:
             folder = Path(folder)
             values = {key.upper(): params[key] for key in ('prompt', 'width', 'height', 'steps', 'seed')}
-            values |= dict(MODEL=model, ENCODER=encoder, VAE=vae, IMAGE=image, COND=folder / 'cond.npy',
+            values |= dict(FAMILY=family, SCHEDULER=scheduler, MODEL=model, ENCODER=encoder, VAE=vae, IMAGE=image, COND=folder / 'cond.npy',
                            SIGMAS=folder / 'sigmas.npy', NOISE=folder / 'noise.npy', LATENT=folder / 'latent.npy',
                            REF=folder / 'ref.npy', CELLS_W=params['width'] // 16, CELLS_H=params['height'] // 16,
-                           TILING=Code(TILING if max(params['width'], params['height']) > 1024 else ''),
+                           TILING=Code(tiling(params['width'], params['height'])),
                            EDIT=Code(''), VAE_BACKEND='GPUOpenCL' if 'photo' in uploads else 'cpu')
             if 'photo' in uploads and 'keep' not in params['prompt'].lower():
                 # Ideogram follows an edit far better when told so (tested: a bus turned into a taxi only with it).
@@ -572,7 +634,8 @@ class Studio:
             if not kept.is_file():
                 keep_prompt(values['COND'], kept)
             self.phase('Denoising')
-            start = [engine, 'ideogram', 'serve', f'model={model}', *(f'lora={path}' for path in lora)]
+            start = [engine, 'draw', 'serve', f'model={model}',
+                     *(part for path, strength in zip(loras, strengths) for part in (f'lora={path}', f'strength={strength}'))]
             job = [f'cond={values["COND"]}', f'start={values["NOISE"]}', f'sigmas={values["SIGMAS"]}', f'out={values["LATENT"]}',
                    *([f'ref={values["REF"]}'] if 'photo' in uploads else [])]
             if not self.run_kept(start, engine.parent, job, output, params):
@@ -598,17 +661,17 @@ class Studio:
             args += ['--vae-tile-overlap', '0.25']
         return self.run(args, cli.parent, output, params)
 
-    def render(self, paths, params, job_id, uploads):
+    def render(self, paths, strengths, params, job_id, uploads):
         filename = f'{params["model"]}-{time.strftime("%Y%m%d-%H%M%S")}-{job_id[:8]}.png'
         target = self.gallery / filename
         image, prompt_file, record = (target.with_suffix(end) for end in SCRATCH)
         output = deque(maxlen=12)
         result = {}
         LOG.info('render %s: %s %dx%d, %d steps, %s', job_id[:8], params['model'], params['width'], params['height'],
-                 params['steps'], params.get('edit', 'new picture'))
+                 params['steps'], ', '.join([params.get('edit', 'new picture'), *(f'{lora["name"]} at {lora["strength"]:g}' for lora in params.get('loras', ()))]))
         try:
-            if uses_a16(params):
-                finished = self.render_a16(paths, params, image, output, uploads)
+            if SME:
+                finished = self.render_a16(paths, strengths, params, image, output, uploads)
             else:
                 finished = self.render_sd(paths, params, image, prompt_file, output)
             if not finished:
@@ -720,6 +783,41 @@ class Studio:
         LOG.info('forgot %s (its files are kept)', family)
         return self.models()
 
+    def loras(self):
+        return {'loras': [dict(id=key, name=entry['name'], family=entry['family'], ready=Path(entry['path']).is_file())
+                          for key, entry in load_settings().get('loras', {}).items()]}
+
+    def add_loras(self, files):
+        # LoRA files stay where they are, like the models; the studio keeps their names and which model they are for.
+        if not isinstance(files, list) or not 1 <= len(files) <= 50:
+            raise ValueError('Choose LoRA files.')
+        loras, added, problems = load_settings().get('loras', {}), [], []
+        for file in files:
+            path = Path(str(file)).expanduser()
+            try:
+                if not path.is_absolute() or path.suffix.lower() != '.safetensors' or not path.is_file():
+                    raise ValueError(f'{path.name} is not a .safetensors file.')
+                if path.name.lower() == FAST_LORA.lower():
+                    raise ValueError(f'{path.name} is what Ideogram\'s Fast already uses.')
+                key = hashlib.sha256(str(path.resolve()).lower().encode()).hexdigest()[:12]
+                loras[key] = dict(name=path.stem, path=str(path.resolve()), family=lora_family(path))
+                added.append(key)
+            except ValueError as error:
+                problems.append(str(error))
+        if not added:
+            raise ValueError(' '.join(problems))
+        save_settings(loras=loras)
+        LOG.info('added LoRAs: %s', ', '.join(loras[key]['name'] for key in added))
+        return {**self.loras(), 'added': added, 'problems': problems}
+
+    def forget_lora(self, key):
+        loras = load_settings().get('loras', {})
+        if not isinstance(key, str) or key not in loras:
+            raise ValueError('Unknown LoRA.')
+        LOG.info('forgot LoRA %s (its file is kept)', loras.pop(key)['name'])
+        save_settings(loras=loras)
+        return self.loras()
+
     def images(self):
         entries = []
         paths = sorted(self.gallery.glob('*.png'), key=lambda path: path.stat().st_mtime, reverse=True)
@@ -760,6 +858,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'gallery': str(studio.gallery), 'fixed': studio.fixed})
         if route == '/api/models':
             return self.send_json(studio.models())
+        if route == '/api/loras':
+            return self.send_json(studio.loras())
         if route == '/api/state':
             studio.seen(parse_qs(urlsplit(self.path).query).get('page', [''])[0])
             return self.send_json({'job': studio.info(), 'images': studio.images()})
@@ -797,6 +897,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.server.studio.import_models(payload.get('folder')))
             if self.path == '/api/forget':
                 return self.send_json(self.server.studio.forget_model(payload.get('family')))
+            if self.path == '/api/add-loras':
+                return self.send_json(self.server.studio.add_loras(payload.get('files')))
+            if self.path == '/api/forget-lora':
+                return self.send_json(self.server.studio.forget_lora(payload.get('id')))
+            if self.path == '/api/choose-loras':
+                try:
+                    return self.send_json({'files': choose_files('LoRA files')})
+                except Exception as error:
+                    LOG.warning('file picker failed: %r', error)
+                    raise RuntimeError('The file picker did not open.')
             if self.path == '/api/choose-folder':
                 models = payload.get('purpose') == 'models'
                 try:

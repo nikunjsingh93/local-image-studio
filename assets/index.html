@@ -30,6 +30,12 @@
         <select id="model"><option value="turbo">Z-Image-Turbo</option><option value="ideogram">Ideogram 4.6 dev</option><option value="ideogram-fast">Ideogram 4.6 dev · Fast</option></select>
         <label for="prompt">Prompt</label>
         <textarea id="prompt" maxlength="4000" required placeholder="Describe the subject, lighting, and composition…"></textarea>
+        <details id="loras" class="loras">
+          <summary>LoRAs <span id="lora-count"></span></summary>
+          <ul id="lora-list"></ul>
+          <p class="hint" id="lora-note">Add-on files that teach the model a style, a person or a thing. The number is its strength.</p>
+          <button id="add-loras" type="button">Add LoRA…</button>
+        </details>
         <div class="row" id="shape">
           <div id="ratio-box"><label for="ratio">Aspect ratio</label><select id="ratio">
             <option value="1:1">1:1 · Square</option><option value="4:3">4:3 · Landscape</option><option value="3:4">3:4 · Portrait</option>
