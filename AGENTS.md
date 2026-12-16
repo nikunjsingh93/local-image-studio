@@ -29,6 +29,9 @@ Before making changes:
 - The models, `sd-cli` and `a16.exe` are not in this repository. The engines ship in the app folder's `engines\` and in the
   release zip; models are imported by each user (see `.ai/PROJECT.md`).
   Never commit model files, engines or generated pictures.
+- Build `sd-cli` with `engines-patches\ggml-opencl-short-queue.patch` (apply it in stable-diffusion.cpp's `ggml`): without it a whole
+  step is queued on the GPU, and a killed `sd-cli` holds the GPU and its memory until that is done (12 minutes at 2K).
+- Start engines with `start_engine` (studio.py), so they end with the server: the app kills the server when its window closes.
 - The release zip must not hold the builder's user folder (`C:\Users\<name>`): `package.ps1 -Zip` checks it with
   `desktop\check_zip.py` and refuses. Build `sd-cli` with MSVC's `/d1trimfile:<build folder>` (both slashes), or it writes its
   sources' full paths in; the app is built with `--remap-path-prefix` and Tauri's `custom-protocol` for the same reason.
@@ -38,7 +41,7 @@ Before making changes:
   other. Before a test, check that no other copy of the studio is running (an old copy keeps serving old code).
 - The owner wants a picture within about 3 minutes. Measure a change to rendering in the app, and update the page's time estimates
   (`studio.js`) when the times change.
-- Test Ideogram at 512 first, then 1024. 2048 Ideogram goes through `sd-cli` and takes about 20 minutes: don't run it unless asked.
+- Test Ideogram at 512 first, then 1024. Ideogram above 1024 goes through `sd-cli` and takes about 107 minutes at 2048 x 1536 (8 steps): don't run it unless asked.
 - `a16.exe` comes from the a16 engine (github.com/nikunjsingh93/a16-llm-engine, public). A change to `a16 ideogram run`'s settings
   needs a matching change in `render_a16`; copy a new build into the app's `engines\` (or pass `-Engines` to `desktop\package.ps1`).
 - No passwords, keys, private notes, e-mail addresses or paths with the owner's user name in commits: the repository is

@@ -2,7 +2,7 @@
 
 ## Last Updated
 
-Date: 2026-12-15
+Date: 2026-12-16
 Agent: Claude Code (Opus 5.5)
 
 ## Current State
@@ -13,6 +13,14 @@ gallery. It is in this repository since 2026-12-15, public since that evening (r
 so clone this repository to work on it (for example into `Documents\Projects`), then run `desktop\package.ps1` to update the app.
 
 ## Recently Completed
+
+- 2026-12-16: Stop, and closing the window, end a render in about a second. The owner stopped an Ideogram 2048 x 1536 render and the
+  killed `sd-cli` stayed 8 minutes more with 21 GB, unkillable, while the GPU finished the step queued on it (a driver restart with
+  Win+Ctrl+Shift+B did not help). `sd-cli` (stable-diffusion.cpp 42c0a99, ggml 5db9ef6) now has `engines-patches\ggml-opencl-short-queue.patch`:
+  at most two groups of 4 kernels queued. The engines are in a Windows job object that ends them with the server (`start_engine`): before,
+  closing the window left `sd-cli` running. What an interrupted render leaves in the gallery is removed at a later start. Checked: Stop at
+  Z-Image 1024 and Ideogram 2048 x 1536, and the server killed at the latter: no engine left after 1.5 s each; Z-Image 512 the same
+  bytes, 59.3 and 58.4 s against 57.9 and 55.5. Not compared at 1024 (the owner skipped it; unpatched 324 s).
 
 - 2026-12-15, night: the repository is public (recreated, every commit on the no-reply address) and the release zip rebuilt
   without the builder's user folder in it: Python's files compiled under their names in the zip, the app with

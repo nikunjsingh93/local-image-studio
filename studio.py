@@ -113,6 +113,7 @@ SIZES = (512, 768, 1024, 2048)
 RATIOS = {'1:1': (1, 1), '4:3': (4, 3), '3:4': (3, 4), '3:2': (3, 2),
           '2:3': (2, 3), '16:9': (16, 9), '9:16': (9, 16)}
 FILE_NAME = re.compile(r'[A-Za-z0-9_-]+\.png\Z')
+SCRATCH = ('.rendering.png', '.prompt.tmp', '.json.tmp')  # a render's files until it is done
 # The owner's choices (the gallery folder), beside studio.py; not committed.
 SETTINGS = HERE / 'settings.json'
 
@@ -129,6 +130,46 @@ def pictures_folder():
     except (AttributeError, OSError):
         pass
     return Path.home() / 'Pictures'
+
+
+def engine_job():
+    # A Windows job object that ends the engines in it when this process ends, however it ends: the app kills this server
+    # when its window closes, and a render would go on without it. None where that is not possible.
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [('process_time', ctypes.c_int64), ('job_time', ctypes.c_int64), ('flags', ctypes.c_uint32),
+                    ('min_set', ctypes.c_size_t), ('max_set', ctypes.c_size_t), ('processes', ctypes.c_uint32),
+                    ('affinity', ctypes.c_size_t), ('priority', ctypes.c_uint32), ('scheduling', ctypes.c_uint32),
+                    ('io', ctypes.c_uint64 * 6), ('memory', ctypes.c_size_t * 4)]
+    try:
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    except (AttributeError, OSError):
+        return None
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
+    kernel.SetInformationJobObject.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+    kernel.AssignProcessToJobObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    job = kernel.CreateJobObjectW(None, None)
+    limits = Limits(flags=0x2000)  # KILL_ON_JOB_CLOSE
+    if not job or not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        LOG.warning('no job object (error %d): an engine may outlive the studio', ctypes.get_last_error())
+        return None
+    return kernel, job
+
+
+def start_engine(args, **options):
+    global ENGINE_JOB
+    if ENGINE_JOB is False:
+        ENGINE_JOB = engine_job()
+    proc = subprocess.Popen([str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), **options)
+    if ENGINE_JOB:
+        kernel, job = ENGINE_JOB
+        if not kernel.AssignProcessToJobObject(job, int(proc._handle)) and proc.poll() is None:
+            LOG.warning('engine %d is not in the job (error %d)', proc.pid, ctypes.get_last_error())
+    return proc
+
+
+ENGINE_JOB = False  # not made yet; then (kernel32, the job), or None
 
 
 def recycle(paths):
@@ -332,6 +373,13 @@ class Studio:
             saved = None
         self.gallery = Path(gallery or saved or pictures_folder() / 'Generated Images')
         self.gallery.mkdir(parents=True, exist_ok=True)
+        # What a render leaves when the window closes on it. An hour old: not one of another studio, still at work.
+        for left in (path for end in SCRATCH for path in self.gallery.glob(f'*-????????{end}')):
+            try:
+                if time.time() - left.stat().st_mtime > 3600:
+                    left.unlink()
+            except OSError:
+                pass
         self.lock = threading.Lock()
         self.job = None
         self.process = None
@@ -412,8 +460,7 @@ class Studio:
         with self.lock:
             if self.cancelled:
                 return False
-            self.process = subprocess.Popen([str(arg) for arg in args], cwd=cwd, stdout=subprocess.PIPE,
-                                            stderr=subprocess.STDOUT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.process = start_engine(args, cwd=cwd)
             proc = self.process
         with proc.stdout:
             for line in engine_lines(proc.stdout):
@@ -451,9 +498,7 @@ class Studio:
                 kept = self.kept = None
             if kept is None:
                 self.job['phase'] = 'Loading model'
-                proc = subprocess.Popen([str(arg) for arg in start] + [f'idle={KEEP_LOADED}'], cwd=cwd, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                proc = start_engine([*start, f'idle={KEEP_LOADED}'], cwd=cwd, stdin=subprocess.PIPE)
                 kept = self.kept = [start, proc, engine_lines(proc.stdout), time.monotonic()]
             self.process = kept[1]
         try:
@@ -553,9 +598,7 @@ class Studio:
     def render(self, paths, params, job_id, uploads):
         filename = f'{params["model"]}-{time.strftime("%Y%m%d-%H%M%S")}-{job_id[:8]}.png'
         target = self.gallery / filename
-        image = target.with_suffix('.rendering.png')
-        prompt_file = target.with_suffix('.prompt.tmp')
-        record = target.with_suffix('.json.tmp')
+        image, prompt_file, record = (target.with_suffix(end) for end in SCRATCH)
         output = deque(maxlen=12)
         result = {}
         LOG.info('render %s: %s %dx%d, %d steps, %s', job_id[:8], params['model'], params['width'], params['height'],
@@ -603,6 +646,7 @@ class Studio:
             if self.job and self.job['state'] == 'running' and not self.cancelled:
                 self.cancelled = True
                 self.job['phase'] = 'Cancelling'
+                LOG.info('render %s: stopping', self.job['id'][:8])
                 if self.process and self.process.poll() is None:
                     self.process.kill()
 
