@@ -2,14 +2,16 @@
 const byId = (id) => document.getElementById(id);
 const labels = {turbo: 'Z-Image-Turbo', ideogram: 'Ideogram 4.6 dev', 'ideogram-fast': 'Ideogram 4.6 dev · Fast'};
 const defaults = {turbo: 6, ideogram: 8, 'ideogram-fast': 2};
-// Ideogram runs in a16 up to this long edge (the fast option only there); above it in sd-cli on the GPU.
-const fastLimit = 1024;
+// Edits go up to this long edge.
+const editLimit = 1024;
+// Ideogram's steps run in a16 where the processor has SME (the server says), else in sd-cli on the GPU.
+let sme = true;
 // Seconds on this laptop, fitted to measured renders. With m = megapixels, a step takes
 // m * linear + m * m * square, and decoding takes m * decode (with fewer tiles above 1024 px).
 // Decoding uses direct convolution, about half the time it took before (Z-Image at 1024: 66 s instead of 141).
 const speed = {
   turbo: {linear: 18.7, square: 12.3, decode: 66, decodeLarge: 47},
-  // sd-cli on the GPU, used above 1024 px only: steps fitted to 512 and 1024 px (7.5 and 94 s); 2048 is calculated.
+  // sd-cli on the GPU, used without SME only: steps fitted to 512 and 1024 px (7.5 and 94 s); 2048 is calculated.
   ideogram: {linear: 8.67, square: 85.3, decode: 32, decodeLarge: 22},
 };
 // Editing: the photo shown in the editor (a canvas), and whether the brush erases.
@@ -43,9 +45,8 @@ function refreshDimensions() {
     const next = [...byId('model').options].find((option) => !option.disabled);
     if (next) { byId('model').value = next.value; byId('steps').value = defaults[next.value]; }
   }
-  const fast = byId('model').value === 'ideogram-fast' || editing;
-  for (const option of byId('size').options) option.disabled = fast && Number(option.value) > fastLimit;
-  if (byId('size').selectedOptions[0]?.disabled) byId('size').value = String(fastLimit);
+  for (const option of byId('size').options) option.disabled = editing && Number(option.value) > editLimit;
+  if (byId('size').selectedOptions[0]?.disabled) byId('size').value = String(editLimit);
   const [w, h] = editing && photo ? [photo.width, photo.height] : byId('ratio').value.split(':').map(Number);
   const scale = Number(byId('size').value) / Math.max(w, h);
   const round = (side) => {
@@ -59,11 +60,13 @@ function refreshDimensions() {
   const rate = speed[model];
   let hint = `${defaults[model]} steps recommended`;
   const m = round(w) * round(h) / 2 ** 20;
-  if (model.startsWith('ideogram') && Number(byId('size').value) <= fastLimit && steps > 0) {
+  if (model.startsWith('ideogram') && sme && steps > 0) {
     // a16, fitted to 512 and 1024 px: a step, and decoding the whole picture at once on the GPU (8 steps at 1024 took 111 s;
     // a prompt read before takes about 9 s less). An edit has a quarter more tokens (the photo's) and reads the photo first.
+    // Above 1 megapixel attention costs more than its square (57 s a step at 3), and the picture is decoded in tiles.
     const t = editing ? m * 1.25 : m;
-    const seconds = 14 + steps * (t * 9.33 + t * t * 0.25) + 3 + m * 16.5 + (editing ? 2 + m * 6 : 0);
+    const step = t * 9.33 + t * t * 0.25 + (t > 1 ? 6.7 * (t - 1) ** 2 : 0);
+    const seconds = 14 + steps * step + 3 + m * (Number(byId('size').value) > 1024 ? 37 : 16.5) + (editing ? 2 + m * 6 : 0);
     hint += seconds < 90 ? ` · about ${Math.round(seconds / 5) * 5} s` : ` · about ${(seconds / 60).toFixed(1)} min`;
   } else if (rate && steps > 0) {
     const decode = Number(byId('size').value) > 1024 ? rate.decodeLarge : rate.decode;
@@ -342,6 +345,7 @@ let models = {};
 async function loadModels() {
   const data = await api('/api/models');
   models = data;
+  sme = data.sme;
   for (const option of byId('model').options) {
     const entry = data.models[option.value];
     option.dataset.missing = entry && !entry.ready ? '1' : '';

@@ -71,7 +71,9 @@ three missed answers in a row, and clears it when the server answers again.
    Keeping it saves the load, about 2 s a render; the pixels are the same.
 3. `DECODE` or `DECODE_MASKED` (DGL, GPU, `conv_direct_mode = "on"`).
 
-Ideogram above 1024 px goes through `sd-cli` alone (`render_sd`); Fast and editing are limited to 1024.
+Above 1024 px `DECODE` gets `TILING`: tiles of 1024 px with an overlap of 0.25. Whole, sd-cli ends with `GGML_ASSERT(dst->extra)`; tiles of
+128 px left patches of wrong colour (`tile_size_w` is in pixels of the picture). Editing is limited to 1024 (`EDIT_LIMIT`). Without
+SME Ideogram goes through `sd-cli` alone (`render_sd`), about 107 minutes at 2048 x 1536 (calculated; one step was seen to take 12.5).
 
 **Editing.** The photo goes to the model as a reference latent; there is no strength setting, the model draws a new picture from noise
 that follows the reference. Ideogram's text encoder takes no images. With a brush mask, `DECODE_MASKED` keeps the photo's own pixels
@@ -94,6 +96,8 @@ the page goes to the editor; without that, Chrome would leave the studio to show
 | Ideogram 8 steps, 1024 x 1024 | 111 s; 100 s with a kept prompt (about 170 s before 2026-12-15); 107 s on a hot laptop with a16 kept |
 | Ideogram Fast, 1024 x 1024 | 40 to 42 s (prompt kept; 1 min 41 s on 2026-12-14) |
 | Ideogram Fast, 1024 x 1024 | 1 min 41 s (with the old 70 s decoding) |
+| Ideogram 8 steps, 2048 x 1536 (2026-12-16) | 7 min 35 s for the steps (57 s each, attention 33 of it), 111 s to decode |
+| Ideogram Fast, 2048 x 1536 (2026-12-16) | 4 min |
 | Ideogram 12 steps, 1024 x 1024 | 3 min 34 s (with the old decoding) |
 | Ideogram brush edit, 8 steps, 512 x 384 | 36 s |
 | Ideogram brush edit, 8 steps, 1024 x 768 | 1 min 55 s |
@@ -102,7 +106,7 @@ the page goes to the editor; without that, Chrome would leave the studio to show
 
 | Z-Image 6 steps, 512 x 512 | 48 s |
 
-The page's a16 estimate: `14 + steps * (t * 9.33 + t^2 * 0.25) + 3 + m * 16.5` seconds, m = megapixels, t = m (an edit: 1.25 m,
+The page's a16 estimate: `14 + steps * (t * 9.33 + t^2 * 0.25 + 6.7 * (t - 1)^2 if t > 1) + 3 + m * 16.5` seconds (37 for 16.5 above 1024 px), m = megapixels, t = m (an edit: 1.25 m,
 plus 2 + 6 m for reading the photo). The sd-cli ones are in `speed` in `studio.js`; their decode figures were scaled, not all measured.
 
 ## Development Commands
@@ -115,7 +119,7 @@ There are no automated tests; test in the browser (the built-in browser pane wor
 
 ## Important Decisions
 
-- a16 for Ideogram up to 1024: 2.3 to 2.7 s a step at 512, 10.2 s at 1024, against 7.5 and 94 s for sd-cli on the Adreno.
+- a16 for Ideogram at every size where there is SME: 2.3 to 2.7 s a step at 512, 10.2 s at 1024, against 7.5 and 94 s for sd-cli on the Adreno.
 - Decoding whole with direct convolution. Tiles of 64, 256 and 512 were 47, 48 and 71 s with visible colour shifts; flash attention
   in the VAE: 71 s; the CPU: 239 s. Rejected.
 - Edits name the thing to change. Tested on a street photo: "Replace the bus with a bright yellow taxi cab." came back unchanged

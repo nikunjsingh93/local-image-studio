@@ -44,8 +44,9 @@ MODELS = {
 }
 IMPORT_DEPTH = 4
 # a16 (its `ideogram` command) does Ideogram's steps on the processor: 3 times as fast as sd-cli on the GPU at 512 px, 9 times
-# at 1024 (10 s a step against 94). Above this long edge Ideogram runs in sd-cli alone, which cannot use the fast add-on.
-A16_LIMIT = 1024
+# at 1024 (10 s a step against 94), 13 times at 2048 x 1536 (57 s against about 13 minutes). Without SME sd-cli does them.
+# Edits stay at 1024: the photo doubles the picture's tokens, and larger ones were never tried.
+EDIT_LIMIT = 1024
 FAST_LORA = 'ideogram-4.6-dmd2-2steps.safetensors'
 # sd-cli scripts: the first reads the prompt and makes the noise, the second decodes. @NAME@ is filled in by `script`.
 PREPARE = '''# version: 0.0.0
@@ -80,10 +81,13 @@ EDIT = '''photo = tensor::interpolate(image::load(@PHOTO@, channels = 3), axes =
 DECODE = '''# version: 0.0.0
 fn main() {
     vae = load_vae(@VAE@, family = "ideogram4_6", backend = "GPUOpenCL", conv_direct_mode = "on")
-    image::save(@IMAGE@, vae_decode(vae, dit_to_vae_latents(vae, tensor::load(@LATENT@))))
+    image::save(@IMAGE@, vae_decode(vae, dit_to_vae_latents(vae, tensor::load(@LATENT@))@TILING@))
     return {}
 }
 '''
+# Above 1024 px the whole picture is too much for the Adreno (sd-cli ends with an assertion). Tiles of 1024 px, with no colour
+# shifts to see (tiles of 128 px had them, and took as long): 111 s at 2048 x 1536.
+TILING = ', tiling = tiling(tile_size_w = 1024, tile_size_h = 1024, target_overlap = 0.25)'
 # A brush edit: the new picture where the mask is white, the photo itself elsewhere. The mask is taken in cells of 16 px
 # (a cell counts if any of it is painted) and then smoothed, so the edges blend over about 16 px.
 DECODE_MASKED = '''# version: 0.0.0
@@ -292,7 +296,7 @@ def keep_prompt(cond, kept):
 
 
 def uses_a16(params):
-    return SME and params['model'].startswith('ideogram') and max(params['width'], params['height']) <= A16_LIMIT
+    return SME and params['model'].startswith('ideogram')
 
 
 def picture(value, label, kinds=('png', 'jpeg')):
@@ -331,16 +335,14 @@ def options(payload):
         raise ValueError('Choose an installed model and aspect ratio.')
     if type(size) is not int or size not in SIZES:
         raise ValueError('Choose a resolution of 512, 768, 1024, or 2048.')
-    if model == 'ideogram-fast' and size > A16_LIMIT:
-        raise ValueError(f'The fast Ideogram option works up to {A16_LIMIT} px.')
     prompt = payload.get('prompt')
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 4000 or '\0' in prompt:
         raise ValueError('Enter a prompt of up to 4,000 characters.')
     seed = payload.get('seed')
     uploads = {}
     if edit:
-        if not model.startswith('ideogram') or size > A16_LIMIT:
-            raise ValueError(f'Editing works with Ideogram, up to {A16_LIMIT} px.')
+        if not model.startswith('ideogram') or size > EDIT_LIMIT:
+            raise ValueError(f'Editing works with Ideogram, up to {EDIT_LIMIT} px.')
         photo, kind, (width, height) = picture(payload.get('image'), 'photo')
         uploads['photo'] = (photo, kind)
         if payload.get('mask') is not None:
@@ -543,6 +545,7 @@ class Studio:
             values |= dict(MODEL=model, ENCODER=encoder, VAE=vae, IMAGE=image, COND=folder / 'cond.npy',
                            SIGMAS=folder / 'sigmas.npy', NOISE=folder / 'noise.npy', LATENT=folder / 'latent.npy',
                            REF=folder / 'ref.npy', CELLS_W=params['width'] // 16, CELLS_H=params['height'] // 16,
+                           TILING=Code(TILING if max(params['width'], params['height']) > 1024 else ''),
                            EDIT=Code(''), VAE_BACKEND='GPUOpenCL' if 'photo' in uploads else 'cpu')
             if 'photo' in uploads and 'keep' not in params['prompt'].lower():
                 # Ideogram follows an edit far better when told so (tested: a bus turned into a taxi only with it).

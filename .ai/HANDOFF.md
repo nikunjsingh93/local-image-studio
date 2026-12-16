@@ -14,6 +14,11 @@ so clone this repository to work on it (for example into `Documents\Projects`), 
 
 ## Recently Completed
 
+- 2026-12-16: Ideogram above 1024 in a16 too, with Fast: 2048 x 1536 in about 10 minutes with 8 steps (sd-cli: about 107), 4 with Fast,
+  decoded in tiles of 1024 px. Both pictures looked right (Fast misspelt a sign that 8 steps got right). Fast went through the studio
+  itself; the 8 steps ran `a16 ideogram run` and the decoding script by hand. Not tried: 2048 x 2048, edits above 1024.
+  Installed for the owner, and in the v1.0.0 release zip.
+
 - 2026-12-16: Stop, and closing the window, end a render in about a second. The owner stopped an Ideogram 2048 x 1536 render and the
   killed `sd-cli` stayed 8 minutes more with 21 GB, unkillable, while the GPU finished the step queued on it (a driver restart with
   Win+Ctrl+Shift+B did not help). `sd-cli` (stable-diffusion.cpp 42c0a99, ggml 5db9ef6) now has `engines-patches\ggml-opencl-short-queue.patch`:
@@ -89,4 +94,5 @@ See `.ai/PROJECT.md`: the missing turbo sample, and estimates not all measured.
 
 - Measure a Z-Image picture at 1024 in the app and correct its estimate in `studio.js`.
 - Measure the 8-step 1024 picture again on a cool laptop and adjust the estimate if needed.
+- Maybe: a16's attention at 2K (33 of 57 s a step; 12.7 times its time at 1024 for 3 times the tokens, so it outgrows a cache).
 - Maybe: more than one reference photo (Ideogram takes several, up to 20480 tokens; a16 takes one now), and a softer mask edge.

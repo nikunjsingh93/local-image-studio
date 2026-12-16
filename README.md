@@ -5,9 +5,9 @@ computer. It comes with its engines and its own Python; you bring the models and
 
 - **Z-Image-Turbo**, through stable-diffusion.cpp's `sd-cli` on the Adreno GPU (OpenCL).
 - **Ideogram 4.6 dev**, and a **Fast** option with the 2-step add-on. On a Snapdragon X2 (which has SME), the image transformer
-  runs in [a16](https://github.com/nikunjsingh93/a16-llm-engine) on the processor up to 1024 px, with `sd-cli` reading the prompt
-  and decoding: 8 steps at 1024 px in about 1 min 50 s, Fast in about 40 s on an X2 Elite Extreme. On a Snapdragon X1 (no SME)
-  and above 1024 px, Ideogram runs in `sd-cli` alone: slower, and without Fast.
+  runs in [a16](https://github.com/nikunjsingh93/a16-llm-engine) on the processor, with `sd-cli` reading the prompt
+  and decoding: 8 steps at 1024 px in about 1 min 50 s, Fast in about 40 s on an X2 Elite Extreme; 2048 x 1536 in about 10 min, Fast in
+  4 (8 steps spell lettering better). On a Snapdragon X1 (no SME) Ideogram runs in `sd-cli` alone: much slower, and without Fast.
 - **Edit a photo** (Ideogram, up to 1024 px): paint with the brush to change only that part, or paint nothing to change the whole
   photo by the prompt. Name the thing and the change, e.g. "Replace the white bus on the right with a yellow taxi"; the studio adds
   "Keep everything else the same."
