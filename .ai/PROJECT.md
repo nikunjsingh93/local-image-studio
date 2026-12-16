@@ -78,7 +78,7 @@ sd-cli ends with `GGML_ASSERT(dst->extra)`. For Z-Image at 2048 x 1536: 107 s, a
 
 **LoRAs.** `settings.json` keeps `"loras": {id: {name, path, family}}`. `POST /api/choose-loras` opens the file picker, `/api/add-loras` reads each
 file's header and finds its model by the width of the attention it changes (3840 Z-Image, 4608 Ideogram; LoKr, LoHa and DoRA are refused),
-`/api/forget-lora` takes one off the list, `GET /api/loras` lists them. A render sends `loras: [{id, strength}]` (at most 4, -2 to 2);
+`/api/rename-lora` changes the name shown (never the file's; adding the file again keeps it), `/api/forget-lora` takes one off the list, `GET /api/loras` lists them. A render sends `loras: [{id, strength}]` (at most 4, -2 to 2);
 the picture's .json keeps them with their names, and Use settings brings them back. a16 works them into the weights when it loads, so
 changing them costs a reload (2 to 3 s).
 

@@ -85,7 +85,7 @@ function refreshDimensions() {
 const familyOf = (model) => model.startsWith('ideogram') ? 'ideogram' : model;
 const lorasInUse = () => loras.filter((entry) => entry.family === familyOf(byId('model').value) && chosenLoras.get(entry.id) && entry.ready);
 
-// The LoRAs made for the chosen model, each with a tick, its strength and a button that takes it off the list.
+// The LoRAs made for the chosen model, each with a tick, its strength and buttons that rename it and take it off the list.
 function showLoras() {
   const family = familyOf(byId('model').value);
   const fitting = loras.filter((entry) => entry.family === family);
@@ -106,12 +106,18 @@ function showLoras() {
       chosenLoras.set(entry.id, tick.checked);
       showLoras();
     };
-    name.textContent = name.title = entry.name + (entry.ready ? '' : ' (file missing)');
+    name.textContent = entry.name + (entry.ready ? '' : ' (file missing)');
+    name.title = `${name.textContent}\n${entry.file}`;
     label.append(tick, name);
     const strength = document.createElement('input');
     strength.type = 'number';
     Object.assign(strength, {min: -2, max: 2, step: 0.05, required: true, value: strengths.get(entry.id) ?? 1, ariaLabel: `Strength of ${entry.name}`});
     strength.oninput = () => { if (Number.isFinite(strength.valueAsNumber)) strengths.set(entry.id, strength.valueAsNumber); };
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.textContent = '✎';
+    rename.title = rename.ariaLabel = `Rename ${entry.name} in this list (the file keeps its name)`;
+    rename.onclick = () => renameLora(item, entry);
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '✕';
@@ -119,9 +125,35 @@ function showLoras() {
     remove.onclick = async () => {
       try { loras = (await api('/api/forget-lora', {id: entry.id})).loras; showLoras(); } catch (error) { loraNote(error.message); }
     };
-    item.append(label, strength, remove);
+    item.append(label, strength, rename, remove);
     return item;
   }));
+}
+
+// Puts a box for the new name in the LoRA's place: Enter or leaving it saves, Escape does not, and an empty one gives the file's name back.
+function renameLora(item, entry) {
+  const box = document.createElement('input');
+  let open = true;
+  box.className = 'rename';
+  Object.assign(box, {type: 'text', maxLength: 80, value: entry.name, placeholder: entry.file, ariaLabel: `New name for ${entry.name}`});
+  const close = async (save) => {
+    if (!open) return;
+    open = false;
+    try {
+      if (save && box.value.trim() !== entry.name) loras = (await api('/api/rename-lora', {id: entry.id, name: box.value})).loras;
+    } catch (error) { loraNote(error.message); }
+    byId('lora-list').dataset.key = '';
+    showLoras();
+  };
+  box.onkeydown = (event) => {
+    if (event.key !== 'Enter' && event.key !== 'Escape') return;
+    event.preventDefault();  // Enter would start a picture.
+    close(event.key === 'Enter');
+  };
+  box.onblur = () => close(true);
+  item.replaceChildren(box);
+  box.focus();
+  box.select();
 }
 
 function loraNote(text) { byId('lora-note').textContent = text; }

@@ -14,7 +14,7 @@ computer. It comes with its engines and its own Python; you bring the models and
   | Ideogram Fast | 40 s | about 3 min |
 
   Above 1024 px the models sometimes repeat things (a fox with two tails).
-- **LoRAs**: add your own `.safetensors` LoRA files for either model, up to four at once, each with a strength. Plain LoRA only (not LoKr,
+- **LoRAs**: add your own `.safetensors` LoRA files for either model, up to four at once, each with a strength and a name of your choice (✎; the file keeps its own). Plain LoRA only (not LoKr,
   LoHa or DoRA). The files stay where they are.
 - **Edit a photo** (Ideogram, up to 2048 px): paint with the brush to change only that part, or paint nothing to change the whole
   photo by the prompt. Name the thing and the change, e.g. "Replace the white bus on the right with a yellow taxi"; the studio adds

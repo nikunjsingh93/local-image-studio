@@ -14,6 +14,11 @@ so clone this repository to work on it (for example into `Documents\Projects`), 
 
 ## Recently Completed
 
+- 2026-12-16, night (asked for): the "Create an image" heading and its line are gone, everything moved up, and the header stays while scrolling.
+  LoRAs can be renamed in the list (✎, `/api/rename-lora`; only the name shown, the file is not touched). Checked in the page: rename, Escape,
+  an empty name, adding the file again, Enter not starting a picture, the Gallery link, a 420 px window. Installed for the owner;
+  in the v1.0.0 release zip (replaced again).
+
 - 2026-12-16, evening (asked for): **Z-Image through a16** (1024 in 77 s in the app, about 4 min 25 s before), **LoRAs** for both models (a list on the
   page, files added with Windows' picker), **editing up to 2048 px**, faster 2K (decoding in smaller tiles, a16's attention). Needs the a16
   with `draw` (a16 of the same evening). Checked in the page or through the server with a scratch gallery: Z-Image 1024 with a LoRA; a whole-photo

@@ -784,7 +784,7 @@ class Studio:
         return self.models()
 
     def loras(self):
-        return {'loras': [dict(id=key, name=entry['name'], family=entry['family'], ready=Path(entry['path']).is_file())
+        return {'loras': [dict(id=key, name=entry['name'], file=Path(entry['path']).name, family=entry['family'], ready=Path(entry['path']).is_file())
                           for key, entry in load_settings().get('loras', {}).items()]}
 
     def add_loras(self, files):
@@ -800,7 +800,7 @@ class Studio:
                 if path.name.lower() == FAST_LORA.lower():
                     raise ValueError(f'{path.name} is what Ideogram\'s Fast already uses.')
                 key = hashlib.sha256(str(path.resolve()).lower().encode()).hexdigest()[:12]
-                loras[key] = dict(name=path.stem, path=str(path.resolve()), family=lora_family(path))
+                loras[key] = dict(name=loras.get(key, {}).get('name', path.stem), path=str(path.resolve()), family=lora_family(path))
                 added.append(key)
             except ValueError as error:
                 problems.append(str(error))
@@ -815,6 +815,17 @@ class Studio:
         if not isinstance(key, str) or key not in loras:
             raise ValueError('Unknown LoRA.')
         LOG.info('forgot LoRA %s (its file is kept)', loras.pop(key)['name'])
+        save_settings(loras=loras)
+        return self.loras()
+
+    def rename_lora(self, key, name):
+        # Only the name the studio shows: the file keeps its own. An empty name gives the file's back.
+        loras = load_settings().get('loras', {})
+        if not isinstance(key, str) or key not in loras:
+            raise ValueError('Unknown LoRA.')
+        if not isinstance(name, str) or len(name) > 80 or not name.isprintable():
+            raise ValueError('Use a name of at most 80 characters.')
+        loras[key]['name'] = name.strip() or Path(loras[key]['path']).stem
         save_settings(loras=loras)
         return self.loras()
 
@@ -901,6 +912,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(self.server.studio.add_loras(payload.get('files')))
             if self.path == '/api/forget-lora':
                 return self.send_json(self.server.studio.forget_lora(payload.get('id')))
+            if self.path == '/api/rename-lora':
+                return self.send_json(self.server.studio.rename_lora(payload.get('id'), payload.get('name')))
             if self.path == '/api/choose-loras':
                 try:
                     return self.send_json({'files': choose_files('LoRA files')})
